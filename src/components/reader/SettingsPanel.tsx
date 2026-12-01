@@ -110,8 +110,12 @@ export default function SettingsPanel({ settings, onChange, onClose }: Props) {
         <section className="setting">
           <h3>分页</h3>
           <div className="segmented">
-            <button className={settings.spread === 'auto' ? 'on' : ''} onClick={() => onChange({ spread: 'auto' })}>
-              自动双页
+            <button
+              className={settings.spread === 'auto' ? 'on' : ''}
+              title="宽度足够时双页，空间不足时自动单页"
+              onClick={() => onChange({ spread: 'auto' })}
+            >
+              自动
             </button>
             <button className={settings.spread === 'single' ? 'on' : ''} onClick={() => onChange({ spread: 'single' })}>
               单页

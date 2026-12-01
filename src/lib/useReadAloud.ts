@@ -234,9 +234,11 @@ export function useReadAloud(
         speakAt(index + 1)
       }
       try {
-        synth.cancel()
+        // Do not cancel here: WebKit can drop an utterance that is queued in
+        // the same tick as cancel(). Interruptions are cancelled by stop(),
+        // setRate() and setVoice() before they call speakAt() again.
         synth.speak(utter)
-      } catch (e) {
+      } catch {
         speakAt(index + 1)
       }
     },
@@ -269,8 +271,14 @@ export function useReadAloud(
     if (!activeRef.current) return
     pausedRef.current = false
     setPaused(false)
+    if (!queueRef.current.length) {
+      queueRef.current = collectVisibleSentences(getRendition())
+      idxRef.current = 0
+      if (queueRef.current.length) speakAt(0)
+      return
+    }
     synth?.resume()
-  }, [synth])
+  }, [getRendition, speakAt, synth])
 
   const setRate = useCallback(
     (next: number) => {
@@ -303,8 +311,13 @@ export function useReadAloud(
     // The reader moved while listening: restart from the top of the new page.
     tokenRef.current += 1
     synth?.cancel()
+    if (pausedRef.current) {
+      queueRef.current = []
+      idxRef.current = 0
+      return
+    }
     window.setTimeout(() => {
-      if (!activeRef.current) return
+      if (!activeRef.current || pausedRef.current) return
       queueRef.current = collectVisibleSentences(getRendition())
       idxRef.current = 0
       if (!queueRef.current.length) return

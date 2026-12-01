@@ -142,7 +142,7 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
                 </span>
               </div>
             </div>
-            <button className="btn primary flat continue-btn" onClick={() => onOpen(current)}>
+            <button className="btn primary flat continue-btn" onClick={(e) => { e.stopPropagation(); onOpen(current) }}>
               打开书卷
               <Icon name="chevron-right" size={16} />
             </button>
@@ -182,7 +182,7 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
             {!books.length && (
               <button className="btn primary" onClick={pickFiles}>
                 <Icon name="upload" size={17} />
-                选择 EPUB 文件
+                选择书籍文件
               </button>
             )}
           </div>
@@ -229,7 +229,7 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
                       <div className="menu-meta">
                         {fmtBytes(book.size)} · 导入于 {relTime(book.addedAt)}
                       </div>
-                      <button className="danger" onClick={() => onRemove(book)}>
+                      <button className="danger" onClick={() => { setMenuFor(null); onRemove(book) }}>
                         <Icon name="trash" size={15} /> 从书架移除
                       </button>
                     </div>
@@ -264,7 +264,7 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
           <div className="drop-box">
             <Icon name="upload" size={40} />
             <h3>松开即可加入书架</h3>
-            <p>支持 .epub 文件，可一次拖入多本</p>
+            <p>支持 .epub / .pdf 文件，可一次拖入多本</p>
           </div>
         </div>
       )}

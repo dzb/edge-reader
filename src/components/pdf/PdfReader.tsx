@@ -6,6 +6,8 @@ import { getBookFile, getBookState, saveBookState } from '../../lib/db'
 import { openPdf, pageText, type PDFDocument, type PDFTask } from '../../lib/pdf'
 import { PALETTES, paletteVars } from '../../lib/theme'
 import { clamp, debounce, pct, relTime, uid } from '../../lib/util'
+import { shortcutLabel } from '../../lib/platform'
+import { toggleFullscreen as toggleNativeFullscreen } from '../../lib/fullscreen'
 import { Icon } from '../Icon'
 import InkToolbar, { type InkTool } from '../reader/InkToolbar'
 import ReadAloudBar from '../reader/ReadAloudBar'
@@ -87,7 +89,6 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const [ttsVoices, setTtsVoices] = useState<SpeechSynthesisVoice[]>([])
   const [ttsText, setTtsText] = useState('')
 
-  const [fullscreen, setFullscreen] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
 
   const numPages = doc?.numPages ?? 0
@@ -103,16 +104,34 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     [sizes, rotated],
   )
 
+  // A two-page spread must remain at the same readable scale as a single page,
+  // instead of being squeezed to half-width. If the stage cannot hold two full
+  // pages at that scale, fall back to single even when double was requested.
+  const currentPageSize = useMemo(() => {
+    if (!sizes.length) return null
+    const index = clamp(page - 1, 0, sizes.length - 1)
+    const size = displaySize(index)
+    return size.w > 0 && size.h > 0 ? size : null
+  }, [sizes, page, displaySize])
+
+  const effectiveSpread = useMemo<'single' | 'double'>(() => {
+    if (spread === 'single' || !currentPageSize || !stageSize.w || !stageSize.h) return 'single'
+    const availableHeight = Math.max(1, stageSize.h - STAGE_PAD * 2 - 36)
+    const referenceScale = fit === 'custom' ? scale : availableHeight / currentPageSize.h
+    const requiredWidth = currentPageSize.w * referenceScale * 2 + PAGE_GAP + STAGE_PAD * 2
+    return stageSize.w >= requiredWidth ? 'double' : 'single'
+  }, [spread, currentPageSize, stageSize, fit, scale])
+
   // Page layout: double-page mode keeps the cover alone, then pairs 2-3, 4-5…
   const views = useMemo<View[]>(() => {
     if (!numPages) return []
-    if (spread === 'single') return Array.from({ length: numPages }, (_, i) => ({ pages: [i + 1] }))
+    if (effectiveSpread === 'single') return Array.from({ length: numPages }, (_, i) => ({ pages: [i + 1] }))
     const list: View[] = [{ pages: [1] }]
     for (let p = 2; p <= numPages; p += 2) {
       list.push({ pages: p + 1 <= numPages ? [p, p + 1] : [p] })
     }
     return list
-  }, [numPages, spread])
+  }, [numPages, effectiveSpread])
 
   const viewIndex = useMemo(() => {
     if (!views.length) return 0
@@ -156,6 +175,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   }
 
   // ------------------------------------------------------------- persistence
+  const lastPdfStateRef = useRef<{ state: PdfState; progress: number } | null>(null)
   const persist = useMemo(
     () =>
       debounce((state: PdfState, progress: number) => {
@@ -172,13 +192,32 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   useEffect(() => {
     if (!doc) return
     const state: PdfState = { page, scale, rotation, fit, spread, mode, ink, highlights, bookmarks }
-    persist(state, numPages ? page / numPages : 0)
+    const progress = numPages ? page / numPages : 0
+    lastPdfStateRef.current = { state, progress }
+    persist(state, progress)
     metaChangeRef.current({
       progress: numPages ? page / numPages : 0,
       location: String(page),
       lastOpenedAt: Date.now(),
     })
   }, [doc, page, scale, rotation, fit, spread, mode, ink, highlights, bookmarks, numPages, persist])
+
+  useEffect(() => {
+    const flush = () => {
+      const last = lastPdfStateRef.current
+      if (last) persist.flush(last.state, last.progress)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+      flush()
+    }
+  }, [persist])
 
   useEffect(() => {
     if (!toast) return
@@ -294,14 +333,14 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     const perPageWidth =
       mode === 'continuous'
         ? stageSize.w - STAGE_PAD * 2
-        : spread === 'double' && numPages > 1
+        : effectiveSpread === 'double' && numPages > 1
           ? (stageSize.w - STAGE_PAD * 2 - PAGE_GAP) / 2
           : stageSize.w - STAGE_PAD * 2
     const fitWidth = perPageWidth / base.w
     const fitPage = Math.min(fitWidth, (stageSize.h - STAGE_PAD * 2 - 36) / base.h)
     const next = clamp(fit === 'width' ? fitWidth : fitPage, 0.2, 5)
     setScale(next)
-  }, [sizes, fit, stageSize, rotation, spread, numPages, mode, displaySize])
+  }, [sizes, fit, stageSize, rotation, effectiveSpread, numPages, mode, displaySize])
 
   // Keep the current page inside the (possibly re-paired) view after a mode change.
   useEffect(() => {
@@ -325,6 +364,10 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
 
   const onStageScroll = useCallback(() => {
     if (mode !== 'continuous') return
+    if (selection) {
+      setSelection(null)
+      window.getSelection()?.removeAllRanges()
+    }
     if (scrollRaf.current) return
     scrollRaf.current = requestAnimationFrame(() => {
       scrollRaf.current = 0
@@ -339,10 +382,14 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         if (top <= anchor) idx = i
       }
       const next = idx + 1
-      if (next !== page) setPage(next)
+      if (next !== page) {
+        setPage(next)
+        setSelection(null)
+        window.getSelection()?.removeAllRanges()
+      }
       if (!pageInputFocused.current) setPageInput(String(next))
     })
-  }, [mode, page])
+  }, [mode, page, selection])
 
   // Switching views should keep the reader on the same page.
   useEffect(() => {
@@ -357,21 +404,32 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
 
   // -------------------------------------------------------------- turning
   const slideTimer = useRef<number | undefined>(undefined)
+  const applyView = useCallback(
+    (next: number) => {
+      setSelection(null)
+      window.getSelection()?.removeAllRanges()
+      setPage(views[next].pages[0])
+      setPageInput(String(views[next].pages[0]))
+      if (stageRef.current) stageRef.current.scrollTop = 0
+    },
+    [views],
+  )
   const goToView = useCallback(
     (target: number, smooth = true) => {
       if (!views.length) return
       const next = clamp(target, 0, views.length - 1)
       if (next === viewIndex && views[next]?.pages.includes(page)) return
+      window.clearTimeout(slideTimer.current)
+
       if (smooth) {
         setSliding(true)
-        window.clearTimeout(slideTimer.current)
-        slideTimer.current = window.setTimeout(() => setSliding(false), 340)
+        slideTimer.current = window.setTimeout(() => setSliding(false), 560)
+      } else {
+        setSliding(false)
       }
-      setPage(views[next].pages[0])
-      setPageInput(String(views[next].pages[0]))
-      if (stageRef.current) stageRef.current.scrollTop = 0
+      applyView(next)
     },
-    [views, viewIndex, page],
+    [views, viewIndex, page, applyView],
   )
 
   const goToPage = useCallback(
@@ -415,10 +473,14 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   // --------------------------------------------------------------- zooming
   function zoom(delta: 1 | -1) {
     setFit('custom')
+    setSelection(null)
+    window.getSelection()?.removeAllRanges()
     setScale((s) => clamp(Number((s * (delta > 0 ? 1.15 : 1 / 1.15)).toFixed(3)), 0.2, 5))
   }
 
   function rotate() {
+    setSelection(null)
+    window.getSelection()?.removeAllRanges()
     setRotation((r) => (r + 90) % 360)
   }
 
@@ -430,36 +492,51 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         if (e.key === 'Enter') (el as HTMLInputElement).blur()
         return
       }
-      if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) {
+      const key = e.key
+      const lower = key.toLowerCase()
+      const primary = e.ctrlKey || e.metaKey
+      if (primary && lower === 'f') {
+        e.preventDefault()
+        setPanel('search')
+        return
+      }
+      if (primary && (key === '+' || key === '=' || key === '-')) {
+        e.preventDefault()
+        zoom(key === '-' ? -1 : 1)
+        return
+      }
+      // Leave other Command/Control/Alt combinations to the host.
+      if (primary || e.altKey) return
+      if (mode === 'continuous' && (key === 'ArrowDown' || key === 'ArrowUp')) {
+        e.preventDefault()
+        stepView(key === 'ArrowDown' ? 1 : -1)
+      } else if (key === 'ArrowRight' || key === 'PageDown' || (key === ' ' && !e.shiftKey)) {
         e.preventDefault()
         stepView(1)
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)) {
+      } else if (key === 'ArrowLeft' || key === 'PageUp' || (key === ' ' && e.shiftKey)) {
         e.preventDefault()
         stepView(-1)
-      } else if (e.key === 'Home') {
+      } else if (key === 'Home') {
         e.preventDefault()
         if (mode === 'continuous') goToPage(1)
         else goToView(0)
-      } else if (e.key === 'End') {
+      } else if (key === 'End') {
         e.preventDefault()
         if (mode === 'continuous') goToPage(numPages)
         else goToView(views.length - 1)
-      } else if (e.key === '+' || e.key === '=') {
+      } else if (key === '+' || key === '=') {
         e.preventDefault()
         zoom(1)
-      } else if (e.key === '-') {
+      } else if (key === '-') {
         e.preventDefault()
         zoom(-1)
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault()
-        setPanel('search')
-      } else if (e.key === 'Escape') {
+      } else if (key === 'Escape') {
         if (panel) setPanel(null)
         else if (inkActive) setInkActive(false)
         else if (selection) setSelection(null)
-      } else if (e.key.toLowerCase() === 'b' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 'b') {
         toggleBookmark()
-      } else if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 'f') {
         void toggleFullscreen()
       }
     }
@@ -468,18 +545,11 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panel, inkActive, selection, stepView, goToView, views.length, mode, goToPage, numPages, toggleBookmark])
 
-  useEffect(() => {
-    const onFs = () => setFullscreen(!!document.fullscreenElement)
-    document.addEventListener('fullscreenchange', onFs)
-    return () => document.removeEventListener('fullscreenchange', onFs)
-  }, [])
-
   async function toggleFullscreen() {
     try {
-      if (document.fullscreenElement) await document.exitFullscreen()
-      else await document.documentElement.requestFullscreen()
+      await toggleNativeFullscreen()
     } catch {
-      /* ignore */
+      /* Fullscreen may be unavailable in the current host. */
     }
   }
 
@@ -528,6 +598,11 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
 
   // ------------------------------------------------------------------ search
   const searchToken = useRef(0)
+  const cancelSearch = () => {
+    searchToken.current += 1
+    setSearching(false)
+  }
+  useEffect(() => () => { searchToken.current += 1 }, [])
   async function runSearch(query: string) {
     const d = docRef.current
     const q = query.trim()
@@ -681,6 +756,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         stopTts()
         return
       }
+      t.page = next
       goToPage(next, false)
       t.active = true
       t.token++
@@ -707,7 +783,8 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
       speakAt(index + 1)
     }
     try {
-      synth.cancel()
+      // Do not cancel here: WebKit can drop an utterance queued in the same
+      // tick as cancel(). Interruptions are handled by stopTts/rate/voice.
       synth.speak(utter)
     } catch {
       speakAt(index + 1)
@@ -733,8 +810,13 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   }
 
   function resumeTts() {
-    ttsRef.current.paused = false
+    const t = ttsRef.current
+    t.paused = false
     setTtsPaused(false)
+    if (t.active && !t.queue.length) {
+      void speakPage(t.page)
+      return
+    }
     synth?.resume()
   }
 
@@ -757,6 +839,29 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
       speakAt(ttsRef.current.index)
     }
   }
+
+  // If the reader navigates while read-aloud is active, follow the new page.
+  // Auto-advance sets ttsRef.page before changing the page, so this effect does
+  // not duplicate the scheduled continuation above.
+  useEffect(() => {
+    const t = ttsRef.current
+    if (!t.active || t.page === page) return
+    t.token++
+    t.page = page
+    t.queue = []
+    t.index = 0
+    setTtsText('')
+    try {
+      synth?.cancel()
+    } catch {
+      /* ignore */
+    }
+    if (t.paused) return
+    const timer = window.setTimeout(() => {
+      if (t.active) void speakPage(page)
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [page, synth])
 
   // ------------------------------------------------------------------ render
   const pageWidth = displaySize(0).w * scale
@@ -848,8 +953,8 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
+                      e.preventDefault()
                       ;(e.target as HTMLInputElement).blur()
-                      goToPage(Number(pageInput) || page)
                     }
                   }}
                   aria-label="页码"
@@ -858,7 +963,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
               </div>
 
               <div className="pdf-zoom">
-                <button className="icon-btn" onClick={() => zoom(-1)} title="缩小 (Ctrl -)" aria-label="缩小">
+                <button className="icon-btn" onClick={() => zoom(-1)} title={`缩小 (${shortcutLabel('-')})`} aria-label="缩小">
                   <Icon name="zoom-out" size={18} />
                 </button>
                 <button
@@ -871,7 +976,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
                 >
                   {Math.round(scale * 75)}%
                 </button>
-                <button className="icon-btn" onClick={() => zoom(1)} title="放大 (Ctrl +)" aria-label="放大">
+                <button className="icon-btn" onClick={() => zoom(1)} title={`放大 (${shortcutLabel('+')})`} aria-label="放大">
                   <Icon name="zoom-in" size={18} />
                 </button>
               </div>
@@ -897,7 +1002,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
               </button>
               <span className="pdf-sep" />
               <button
-                className={`icon-btn ${mode === 'paged' && spread === 'single' ? 'on' : ''}`}
+                className={`icon-btn ${mode === 'paged' && effectiveSpread === 'single' ? 'on' : ''}`}
                 onClick={() => {
                   setMode('paged')
                   setSpread('single')
@@ -909,14 +1014,14 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
                 <Icon name="view-single" size={18} />
               </button>
               <button
-                className={`icon-btn ${mode === 'paged' && spread === 'double' ? 'on' : ''}`}
+                className={`icon-btn ${mode === 'paged' && effectiveSpread === 'double' ? 'on' : ''}`}
                 onClick={() => {
                   setMode('paged')
                   setSpread('double')
                   setFit('page')
                 }}
-                title="双页视图"
-                aria-label="双页视图"
+                title="自适应双页（宽度不足时自动单页）"
+                aria-label="自适应双页"
               >
                 <Icon name="view-double" size={18} />
               </button>
@@ -936,8 +1041,11 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
 
               <button
                 className={`icon-btn ${panel === 'search' ? 'on' : ''}`}
-                onClick={() => setPanel((p) => (p === 'search' ? null : 'search'))}
-                title="搜索 (Ctrl+F)"
+                onClick={() => {
+                  if (panel === 'search') cancelSearch()
+                  setPanel((p) => (p === 'search' ? null : 'search'))
+                }}
+                title={`搜索 (${shortcutLabel('F')})`}
                 aria-label="搜索"
               >
                 <Icon name="search" />
@@ -1129,7 +1237,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
             <aside className="panel right pdf-panel" onClick={(e) => e.stopPropagation()}>
               <div className="panel-head">
                 <h2>全文搜索</h2>
-                <button className="icon-btn" onClick={() => setPanel(null)} aria-label="关闭搜索">
+                <button className="icon-btn" onClick={() => { cancelSearch(); setPanel(null) }} aria-label="关闭搜索">
                   <Icon name="close" size={18} />
                 </button>
               </div>

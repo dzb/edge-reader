@@ -54,7 +54,7 @@ export const PALETTES: Record<ThemeName, Palette> = {
 
 export const FONT_STACKS: Record<ReaderSettings['font'], string> = {
   serif: '"Songti SC", "SimSun", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, "Times New Roman", serif',
-  sans: '"Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif',
+  sans: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif',
   kai: '"KaiTi", "STKaiti", "Kaiti SC", "BiauKai", serif',
 }
 

@@ -66,10 +66,10 @@ const paths: Record<IconName, ReactNode> = {
   ),
   type: (
     <>
-      <text x="2.5" y="18" fontSize="13.5" fontWeight="600" fill="currentColor" stroke="none" fontFamily="Segoe UI, Microsoft YaHei, sans-serif">
+      <text x="2.5" y="18" fontSize="13.5" fontWeight="600" fill="currentColor" stroke="none" fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
         A
       </text>
-      <text x="12" y="18" fontSize="11" fontWeight="600" fill="currentColor" stroke="none" fontFamily="Segoe UI, Microsoft YaHei, sans-serif">
+      <text x="12" y="18" fontSize="11" fontWeight="600" fill="currentColor" stroke="none" fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
         a
       </text>
     </>

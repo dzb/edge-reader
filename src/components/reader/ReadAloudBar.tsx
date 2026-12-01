@@ -60,7 +60,7 @@ export default function ReadAloudBar({
           <select value={voiceURI} onChange={(e) => onVoice(e.target.value)} aria-label="声音">
             {list.map((v) => (
               <option key={v.voiceURI} value={v.voiceURI}>
-                {v.name.replace(/^Microsoft\s+/, '').replace(/\s+Desktop.*$/, '')}
+                {v.name.replace(/^(Microsoft|Apple)\s+/, '').replace(/\s+Desktop.*$/, '')}
               </option>
             ))}
           </select>

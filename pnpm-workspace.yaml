@@ -1,0 +1,4 @@
+# Native postinstall scripts are not required to run this app.
+allowBuilds:
+  core-js: false
+  es5-ext: false

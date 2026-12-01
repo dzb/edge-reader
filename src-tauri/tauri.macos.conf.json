@@ -1,0 +1,17 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "category": "Reference",
+    "shortDescription": "Classic Edge style EPUB / PDF reader",
+    "longDescription": "A local-first desktop reader recreating the Classic Microsoft Edge EPUB and PDF reading experience.",
+    "copyright": "Copyright © Edge Reader contributors",
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
+    }
+  }
+}

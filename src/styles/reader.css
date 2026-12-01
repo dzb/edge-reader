@@ -2,7 +2,8 @@
   position: fixed;
   inset: 0;
   overflow: hidden;
-  background: var(--desk);
+  /* The EPUB reading window is one continuous Books-style paper surface. */
+  background: var(--page);
   color: var(--text);
   transition: background 0.25s ease, color 0.25s ease;
 }
@@ -111,72 +112,19 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  width: calc(100% - 156px);
+  width: 100%;
   margin: 0 auto;
-}
-
-/* Two independent sheets, like the PDF reader — no gutter gradient. */
-.page-sheet {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  z-index: 0;
-  background: var(--page);
-  border-radius: 3px;
-  /* Shadows only fall below the sheet: nothing darkens the gap between pages. */
-  box-shadow: 0 22px 28px -28px rgba(0, 0, 0, 0.45);
-  transition: background 0.25s ease, box-shadow 0.25s ease;
-}
-
-.page-sheet.single {
-  left: 0;
-  right: 0;
-}
-
-.page-sheet.left {
-  left: 0;
-  width: calc(50% - 9px);
-}
-
-.page-sheet.right {
-  right: 0;
-  width: calc(50% - 9px);
-}
-
-.reader[data-theme='dark'] .page-sheet {
-  box-shadow: 0 22px 30px -28px rgba(0, 0, 0, 0.72);
-}
-
-/* Page turn: the whole spread (paper included) slides in over the desk. */
-.book.turn-next {
-  animation: sheet-in-next 0.26s cubic-bezier(0.22, 0.7, 0.3, 1) both;
-}
-
-.book.turn-prev {
-  animation: sheet-in-prev 0.26s cubic-bezier(0.22, 0.7, 0.3, 1) both;
-}
-
-@keyframes sheet-in-next {
-  from {
-    transform: translateX(9%);
-  }
-  to {
-    transform: translateX(0);
-  }
-}
-
-@keyframes sheet-in-prev {
-  from {
-    transform: translateX(-9%);
-  }
-  to {
-    transform: translateX(0);
-  }
 }
 
 .viewer-wrap {
   position: absolute;
-  inset: 34px 0 42px;
+  top: 34px;
+  bottom: 42px;
+  left: 0;
+  right: 0;
+  width: calc(100% - 120px);
+  max-width: var(--reader-measure, 1080px);
+  margin-inline: auto;
   overflow: hidden;
   /* paint containment keeps the oversized epub.js iframe from bleeding out */
   contain: paint;
@@ -191,24 +139,6 @@
   clip-path: inset(0);
 }
 
-/* In spread mode, cut the centre strip out of the text layer so the desk shows
-   between the two sheets instead of a painted gutter gradient. */
-.viewer.is-spread {
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    #000 0 calc(50% - 9px),
-    transparent calc(50% - 9px),
-    transparent calc(50% + 9px),
-    #000 calc(50% + 9px)
-  );
-  mask-image: linear-gradient(
-    90deg,
-    #000 0 calc(50% - 9px),
-    transparent calc(50% - 9px),
-    transparent calc(50% + 9px),
-    #000 calc(50% + 9px)
-  );
-}
 
 /* epub.js puts every column of a chapter into one very wide iframe; clip it at
    the closest ancestor so its composited surface cannot bleed onto the desk. */

@@ -18,7 +18,9 @@
 
 ## 快速开始
 
-### 1. 直接当桌面应用打开（无需任何工具链）
+### 1. 直接当桌面应用打开（浏览器外壳）
+
+#### Windows
 
 双击 **`Edge Reader.vbs`**（或 `Edge Reader.cmd`）：
 
@@ -28,47 +30,65 @@
 
 前提：本机有 Node.js 与 Microsoft Edge。
 
+#### macOS
+
+双击 **`Edge Reader.command`**：
+
+- 优先启动已构建的原生应用 `src-tauri/target/release/bundle/macos/Edge Reader.app`
+- 没有原生应用时，用 Node 启动本地静态服务，并优先用 Microsoft Edge 的 `--app` 模式打开无地址栏窗口
+- 未安装 Edge 时自动尝试 Chrome、Chromium、Brave 或 Vivaldi；都没有则用默认浏览器打开
+- 浏览器外壳的独立配置目录为 `~/Library/Application Support/EdgeReader/Window`
+
+首次启动若还没有 `dist/`，脚本会尝试用 pnpm（或 npm）构建前端；前提是已安装 Node.js。找不到命令行工具时，直接运行 `pnpm install && pnpm build`，或使用下面的 Tauri 原生打包。
+
 ### 2. 开发模式
 
-```powershell
+```bash
 pnpm install
 pnpm dev          # http://127.0.0.1:5183
 ```
 
 ### 3. Tauri 原生打包
 
-工程已包含标准 Tauri 2 配置（`src-tauri/`）：
+工程已包含标准 Tauri 2 配置（`src-tauri/`）。平台差异放在 `tauri.macos.conf.json` 中，因此同一条命令即可在对应系统上产出原生安装包：
 
-```powershell
+```bash
 pnpm tauri dev
-pnpm tauri build  # 产出 NSIS 安装包
+pnpm tauri build
 ```
 
-> ⚠️ 本机目前缺少 **Rust 工具链 + MSVC Build Tools**，所以尚未编译出 `.exe`。
-> 安装方式见 <https://tauri.app/start/prerequisites/>（`rustup` + VS Build Tools 的「使用 C++ 的桌面开发」）。
-> 装好后 `pnpm tauri build` 即可，无需改代码。
+- **Windows**：产出 NSIS 安装包，需要 Rust 与 VS Build Tools 的「使用 C++ 的桌面开发」工作负载。
+- **macOS**：产出 `.app` 与 `.dmg`，需要 Xcode Command Line Tools 与 Rust。可先运行 `xcode-select --install`，再用 Homebrew 安装 `rustup` 与稳定版工具链（见下文 macOS 打包）。
+- 打包好的应用不依赖 Node.js；macOS 使用系统自带的 WKWebView。
 
 ## 复刻对照
 
 | Classic Edge 的体验 | 这里的实现 |
 | --- | --- |
-| 双页书卷 | 两张独立纸页，之间留 18px 桌面间隙（和 PDF 一致，不再画中缝渐变） |
-| 翻页动效 | 整屏纸页自右侧滑入（260ms）；按住方向键则瞬时翻页保持节奏 |
+| 连续书卷 | 阅读区铺成一张连续纸面，双栏只是正文排版，不再渲染独立纸卡或桌面书缝 |
+| 翻页动效 | 像 macOS「图书」一样让正文在连续纸面上横向滑过，520ms ease-in-out；换章时文字淡出/淡入；按住方向键则瞬时翻页 |
 | 阅读栏自动隐藏 | 鼠标静止 3.2s 后上下栏淡出，移动即回 |
 | 主题（浅色 / 护眼 / 深色） | 三套配色，正文与外壳同步换色 |
 | 字号 / 行距 / 字体 / 版心 | 实时重排，字号 15–30px、行距 1.4–2.4、宋/黑/楷、三档版心 |
+| 窗口自适应 | 自动模式在正文宽度不足 820px 时切为单页，窗口恢复宽度后自动回到双页 |
 | 墨迹批注 | 钢笔 / 荧光笔 / 橡皮，按页保存，可撤销、清空 |
 | 文本高亮 | 选中即浮出四色荧光笔，CFI 锚定，重排后仍跟随文字 |
 | Read Aloud | 系统 TTS 逐句朗读 + 当前句高亮，可调语速与音色，读完自动翻页 |
 | 目录 / 书签 / 进度 / 搜索 | 侧边目录、书签与高亮面板、全书搜索（章节内定位） |
+| EPUB 内部链接 | 正文中的跨章节链接和同章节锚点由阅读器接管，按当前文档位置解析并跳转 |
+| 大目录导航 | 目录支持即时筛选；打开时自动滚到当前章节，3198 条的大目录也能快速定位 |
 | 书架 | 导入、封面网格、继续阅读、进度条、移除 |
+| 安全移除 | 应用内确认框；确认后删除书籍文件、阅读进度、书签、高亮与墨迹，不依赖 WKWebView 原生 confirm |
+
+> 翻页动效依据：基础层次来自 2018 年 Edge Legacy EPUB 阅读器实机录屏（[How to sideload EPUB Books on Microsoft Edge](https://www.youtube.com/watch?v=YzG0l2rNYIA)）的逐帧分析；最终以 macOS「图书」为准：一张连续纸面、正文整体横向滑过，不使用左右纸卡或可见书缝。
 
 ## PDF 阅读器
 
 | Classic Edge 的体验 | 这里的实现 |
 | --- | --- |
-| 横向翻页、像书一样左右翻 | 整屏宽的横向分页器，翻页时整页滑出，300ms 缓动 |
+| 横向翻页、像书一样左右翻 | 整屏宽横向分页器；整条页面轨道平滑滑动，520ms 缓动 |
 | 双页并排 | 封面单独一屏，之后 2–3、4–5… 成对显示；可切单页 |
+| 双页自适应 | 舞台宽度放不下两张同比例页面时自动变单页，不把双页压小 |
 | 连续滚动 | 单页纵向长卷，滚轮自由浏览；三种视图切换时保持当前页 |
 | 缩放 / 旋转 | −/+ 缩放（20%–500%）、适合宽度 / 适合页面、旋转 90° |
 | 绘制与高亮 | 钢笔 / 荧光笔 / 橡皮，按页保存，重开 PDF 自动恢复 |
@@ -81,7 +101,9 @@ pnpm tauri build  # 产出 NSIS 安装包
 > 608 页、15.8 MB 的《天幕红尘》实测：导入 0.4 s，打开 0.9 s，搜索 42 页命中。
 > 该书的嵌入字体把汉字映射成康熙部首（如 `⽬`），阅读器做了 NFKC 归一化，搜索与朗读才可用。
 
-## 打包成 Windows 应用（Tauri）
+## 打包成桌面应用（Tauri）
+
+### Windows
 
 `release/` 下是打好包的成品：
 
@@ -100,16 +122,49 @@ pnpm tauri build
 
 产物在 `src-tauri/target/release/`（`app.exe` 与 `bundle/nsis/`）。应用数据（WebView2 profile、IndexedDB）在 `%LOCALAPPDATA%\com.edgereader.desktop`，与浏览器版是两套独立的书架。
 
+### macOS
+
+`tauri.macos.conf.json` 会把 macOS 打包目标设为 `.app` + `.dmg`，最低系统版本为 macOS 11。
+
+```bash
+xcode-select --install
+
+# Rust 工具链（Homebrew 安装 rustup，再装 stable）
+brew install rustup
+export PATH="$(brew --prefix rustup)/bin:$PATH"   # 建议写入 ~/.zshenv 持久化
+rustup toolchain install stable
+rustup default stable
+
+pnpm install
+pnpm tauri build
+```
+
+产物：
+
+- `src-tauri/target/release/bundle/macos/Edge Reader.app`
+- `src-tauri/target/release/bundle/dmg/` 下的 `.dmg`
+
+需要同时兼容 Intel 与 Apple Silicon 时，可构建 Universal 应用：
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+pnpm tauri build --target universal-apple-darwin
+```
+
+macOS 的 IndexedDB 由 WKWebView 管理，通常位于 `~/Library/WebKit/com.edgereader.desktop`，与浏览器版是两套独立的书架。若从网络下载未签名的 `.app`，首次启动请右键应用选择「打开」，或在「系统设置 → 隐私与安全性」中允许。
+
+> 当前配置使用 ad-hoc 签名（`signingIdentity: "-"`），适合本机开发与自用。若要公开分发，需要换成 Apple Developer ID 证书并完成 notarization。
+
 ## 快捷键
 
 | 按键 | 功能 |
 | --- | --- |
 | `←` / `→`、`PageUp` / `PageDown`、`Space` | 翻页（PDF 为上一页 / 下一页） |
 | `Home` / `End` | PDF 跳到首 / 末页 |
-| `+` / `-` | PDF 放大 / 缩小 |
+| `+` / `-`（macOS 也支持 `⌘+` / `⌘-`） | PDF 放大 / 缩小 |
 | `B` | 加 / 删书签（EPUB 与 PDF） |
 | `T` | 目录（EPUB） |
-| `Ctrl+F` | 全书搜索 |
+| `Ctrl+F` / `⌘F` | 全书搜索 |
 | `F` | 全屏 |
 | `Esc` | 关闭面板 / 退出墨迹 |
 
@@ -118,14 +173,18 @@ pnpm tauri build
 - **渲染**：`epubjs` 负责解包、排版、CFI、高亮锚点；书页在沙箱 iframe 中渲染，样式由父页面注入（正文排版统一、主题即时切换）。
 - **字号归一**：很多中文 EPUB 会给 `p` 设 0.8em 之类的字号，导致「设置 19px 实际只有 15px」。这里把正文块级元素的字号统一到 1em，字号滑杆才真正等于屏幕上的字号。
 - **中文排版**：两端对齐（`text-justify: inter-ideograph`）、`line-break: strict` 避免标点出现在行首、0.012em 字距、2em 首行缩进、图片居中限高、`break-inside: avoid` 防止图被分页切断。
-- **翻页**：epub.js 在换章时会重建 iframe，没有可动画的滚动量。翻页时整屏纸页（两张纸页 + 正文）一起从右侧滑入 260ms；按住方向键连续翻页时改为瞬时切换，实测 10 次按键 10 页（约 60ms/页）。翻页前会预热相邻章节，换章不再等解压。
+- **翻页**：EPUB 阅读区采用一张连续纸面，正文视口按版心设置居中；双栏是同一张纸上的排版，而不是两张独立纸卡。同一章节内用 `requestAnimationFrame` 直接驱动 `.epub-container.scrollLeft`，在 520ms 内以 ease-in-out 曲线滑过一页。纸张本身连续且没有可移动的分页边界，因此正文滑动时视觉上就是整页横向滑动，同时正文始终走 WebKit 的正常滚动渲染路径，不会出现 iframe 大图层 transform 导致的白页或掉帧。章节边界会替换 iframe，无法连续滑动，于是纸面保持不动、正文用 150ms 淡出，下一章渲染后再用 240ms 淡入。原先的临时纸张轨道、书缝遮罩和整页快照层已全部移除。PDF 分页视图继续使用 520ms 的轨道滑动。按住方向键连续翻页仍是瞬时切换。
 - **进度**：优先用 epub.js 的 locations 百分比；未生成完时用「章节序号 + 章内页占比」估算，生成完成后自动校正。
-- **双页纸面**：两张 `page-sheet` 提供纸色与投影，正文 iframe 在中缝处用 CSS mask 切掉 18px 露出桌面——所以两页之间没有渐变阴影，只剩干净的桌面色；切单页时只留一张纸面，投影只落在纸页下方，不会把间隙染暗。
-- **存储**：书籍二进制、书签、高亮、墨迹、阅读设置全部在本机 IndexedDB（`edge-reader` 库），不上传任何数据。
+- **连续纸面**：EPUB 阅读区直接把窗口背景铺成页色，不渲染任何独立纸卡；正文 `.viewer-wrap` 按「版心」宽度居中。左右两栏只由 epub.js 的 column 排版产生，因此正常阅读和翻页过程中都不存在纸页接缝、外框或临时补丁结构。
+- **窗口自适应**：监听窗口宽度变化，自动模式在正文视口不足 820px 时调用 epub.js 的 `spread('none')` 切成单页，恢复后回到 `spread('auto')`；resize 做 120ms 防抖，并保留当前 CFI 重新分页，避免拖动窗口时反复重排。
+- **EPUB 内部链接**：在每章 iframe 的 content hook 里用捕获阶段接管 `a[href]` 点击，先按当前章节路径解析目标，再兼容 OPF 根相对写法和编码路径，最后调用 `rendition.display()`。跨章节链接和同章节 `#锚点` 都走阅读器跳转，不再依赖 iframe 默认导航。macOS WKWebView 的 sandbox 会阻止只带 `allow-same-origin` 的 iframe 执行父页面挂载的点击监听，因此 EPUB iframe 需要短暂开放 `allow-scripts`；同时在每个章节头部注入 `Content-Security-Policy: script-src 'none'; object-src 'none'`，阻止 EPUB 自带脚本执行，只运行阅读器自己的交互逻辑。
+- **目录与 iframe 交互**：目录面板支持章节筛选，打开时会把当前 `.active` 章节滚到可视区；正文 iframe 内的指针、滚轮和导航快捷键会转发给阅读器外层，确保工具栏能唤醒、方向键/空格与搜索快捷键在正文获得焦点时仍然有效。
+- **存储与移除**：书籍二进制、书签、高亮、墨迹、阅读设置全部在本机 IndexedDB（`edge-reader` 库），不上传任何数据。书架移除使用应用内确认框而不是 `window.confirm()`；删除时同时清理书籍文件、阅读状态、书签、高亮和墨迹。
 - **PDF 渲染**：`pdfjs-dist` 6 在 Worker 中解析，逐页渲染到 canvas（按 devicePixelRatio 2× 出图，再按 CSS 尺寸显示）。页面排成一条横向长轨，每屏一个「视图」（单页或双页），只渲染当前视图与相邻视图的页面。
 - **PDF 文字层**：pdf.js 的 TextLayer 负责选择与搜索高亮；文本提取做 NFKC 归一化，解决嵌入字体把汉字映射成康熙部首导致搜不到的问题。
-- **PDF 交互**：翻页时整条轨道平移 300ms（真实的两页滑出/滑入）；缩放、旋转、切换单双页即时重排；跨两屏以上的跳转（目录、搜索）直接落位，不做长距离滑动。连续滚动模式把所有页排成纵向长卷，滚动位置实时映射页码，切回分页模式时停在同一页。
+- **PDF 交互**：分页视图使用 520ms 的轨道滑动过渡，与 EPUB 的节奏保持一致；双页模式会先用与单页相同的页面比例测算两张并排所需的宽度，舞台不足时自动切为单页，而不是把双页横向压小；缩放、旋转、切换单双页即时重排；跨两屏以上的跳转（目录、搜索）直接落位，不做长距离滑动。连续滚动模式把所有页排成纵向长卷，滚动位置实时映射页码，切回分页模式时停在同一页。
 - **图标提示**：所有带 `title` 的按钮共用同一个自定义 tooltip（悬停 220ms 出现，跟随按钮居中，避免原生 title 的延迟与不可控样式）。
+- **macOS 适配**：Tauri 在 macOS 上使用 WKWebView；全屏改走原生窗口 API，避免 WKWebView 对元素级 Fullscreen API 支持不完整的问题。字体栈优先使用苹方、宋体与楷体，快捷键提示按平台显示 `Ctrl` / `⌘`。朗读时不再在每句入队前调用 `speechSynthesis.cancel()`，以规避 WebKit 丢弃同一事件循环中新语音的问题。
 - **已知取舍**：扫描版 PDF 没有文字层，无法划词与搜索（墨迹仍可用）；PDF 表单填写暂未实现。
 
 ## 目录结构
@@ -151,8 +210,13 @@ src/
     pdf.ts                 pdf.js 封装、PDF 元数据与封面、文本提取
     theme.ts               配色、字体栈、正文样式注入
     useReadAloud.ts        TTS 引擎
+    platform.ts            平台检测与快捷键文案
+    fullscreen.ts          Tauri 原生 / 浏览器全屏适配
+    pageTransition.ts      图书式横向滑动与换章淡入淡出
 server.cjs                 生产静态服务
+Edge Reader.command        macOS 一键启动脚本
 src-tauri/                 Tauri 2 工程
+  tauri.macos.conf.json    macOS 打包配置（.app + .dmg）
 ```
 
 ## 用真实书验证

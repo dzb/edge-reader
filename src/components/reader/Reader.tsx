@@ -13,7 +13,10 @@ import type {
 import { EMPTY_BOOK_STATE, DEFAULT_SETTINGS } from '../../types'
 import { getBookFile, getBookState, saveBookState } from '../../lib/db'
 import { MEASURES, PALETTES, installContentStyles, paletteVars } from '../../lib/theme'
-import { clamp, normalizeHref, pct, uid } from '../../lib/util'
+import { clamp, debounce, normalizeHref, pct, uid } from '../../lib/util'
+import { shortcutLabel } from '../../lib/platform'
+import { toggleFullscreen as toggleNativeFullscreen } from '../../lib/fullscreen'
+import { animatePageScroll, fadePageContent, prefersReducedMotion } from '../../lib/pageTransition'
 
 function cleanLabel(text: string): string {
   return text.replace(/[\s\u00a0\u3000]+/g, ' ').trim()
@@ -28,6 +31,9 @@ import InkLayer from './InkLayer'
 import InkToolbar, { type InkTool } from './InkToolbar'
 import ReadAloudBar from './ReadAloudBar'
 import SelectionToolbar from './SelectionToolbar'
+
+/** Below this live text-viewport width, an auto spread becomes one column. */
+const MIN_SPREAD_WIDTH = 820
 
 type PanelKind = 'toc' | 'settings' | 'search' | 'notes' | null
 
@@ -70,8 +76,6 @@ function flattenToc(items: any[], depth = 0, out: TocEntry[] = []): TocEntry[] {
 
 export default function Reader({ meta, onBack, onMetaChange }: Props) {
   const viewerRef = useRef<HTMLDivElement>(null)
-  const paperRef = useRef<HTMLDivElement>(null)
-  const viewerWrapRef = useRef<HTMLDivElement>(null)
   const preloadTimer = useRef<number | undefined>(undefined)
   const bookRef = useRef<any>(null)
   const renditionRef = useRef<any>(null)
@@ -114,16 +118,19 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   const [ink, setInk] = useState<Record<string, InkStroke[]>>({})
   const [selection, setSelection] = useState<SelectionInfo | null>(null)
   selectionRef.current = selection
-  const [isSpread, setIsSpread] = useState(false)
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const [toast, setToast] = useState<string | null>(null)
-  const [fullscreen, setFullscreen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [results, setResults] = useState<SearchHit[]>([])
   const [searching, setSearching] = useState(false)
   const [searchProgress, setSearchProgress] = useState({ done: 0, total: 0 })
   const searchToken = useRef(0)
+  const searchTimer = useRef<number | undefined>(undefined)
 
   const palette = PALETTES[settings.theme]
+  const availableTextWidth = Math.max(1, viewportWidth - 120)
+  const effectiveSingle =
+    settings.spread === 'single' || (settings.spread === 'auto' && availableTextWidth < MIN_SPREAD_WIDTH)
   const turnRef = useRef<((dir: 1 | -1) => Promise<boolean>) | null>(null)
   const getRendition = useCallback(() => renditionRef.current, [])
 
@@ -142,17 +149,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   const ttsRef = useRef(tts)
   ttsRef.current = tts
 
+  const lastStateRef = useRef<BookState | null>(null)
   const persist = useMemo(
-    () =>
-      (() => {
-        let timer: number | undefined
-        return (state: BookState) => {
-          window.clearTimeout(timer)
-          timer = window.setTimeout(() => {
-            saveBookState(meta.id, state).catch(() => {})
-          }, 400)
-        }
-      })(),
+    () => debounce((state: BookState) => saveBookState(meta.id, state).catch(() => {}), 400),
     [meta.id],
   )
 
@@ -166,11 +165,28 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
       ink,
       settings,
     }
+    lastStateRef.current = state
     persist(state)
     if (loc.cfi && loc.cfi !== meta.location) {
       metaChangeRef.current({ location: loc.cfi, progress: loc.percent })
     }
   }, [loc.cfi, loc.percent, bookmarks, highlights, ink, settings, persist, meta.location])
+
+  useEffect(() => {
+    const flush = () => {
+      if (lastStateRef.current) persist.flush(lastStateRef.current)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+      flush()
+    }
+  }, [persist])
 
   useEffect(() => {
     if (!toast) return
@@ -202,6 +218,24 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
         await book.ready
         if (disposed) return
 
+        // Keep the iframe scriptable enough for parent-installed interaction
+        // handlers (notably link clicks in WKWebView), but forbid every script
+        // that may be embedded in the EPUB itself.
+        try {
+          const csp = '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'"/>'
+          book.spine.hooks.serialize.register((output: string, section: any) => {
+            if (/<head[^>]*>/i.test(output)) {
+              section.output = output.replace(/<head([^>]*)>/i, `<head$1>${csp}`)
+            } else if (/<html[^>]*>/i.test(output)) {
+              section.output = output.replace(/<html([^>]*)>/i, `<html$1><head>${csp}</head>`)
+            } else {
+              section.output = output
+            }
+          })
+        } catch {
+          /* ignore unusual package layouts */
+        }
+
         try {
           const nav = await book.loaded.navigation
           const flat = flattenToc(nav?.toc ?? [])
@@ -211,14 +245,16 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           /* books without a nav document */
         }
 
+        const bootViewportWidth = Math.max(1, window.innerWidth - 120)
+        const bootSingle = s.spread === 'single' || (s.spread === 'auto' && bootViewportWidth < MIN_SPREAD_WIDTH)
         const rendition: any = book.renderTo(viewer, {
           width: '100%',
           height: '100%',
           flow: 'paginated',
-          spread: s.spread === 'single' ? 'none' : 'auto',
-          minSpreadWidth: 820,
+          spread: bootSingle ? 'none' : 'auto',
+          minSpreadWidth: MIN_SPREAD_WIDTH,
           gap: 96,
-          allowScriptedContent: false,
+          allowScriptedContent: true,
         })
         renditionRef.current = rendition
 
@@ -231,8 +267,137 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           }
         }
 
+        const openContentLink = (contents: any, event: MouseEvent, anchor: HTMLAnchorElement) => {
+          const rawHref = anchor.getAttribute('href')?.trim()
+          if (!rawHref) return
+
+          let target: string | null = null
+          let external: string | null = null
+          try {
+            const currentSection =
+              contents?.section ??
+              (typeof contents?.sectionIndex === 'number' ? book?.spine?.get?.(contents.sectionIndex) : null)
+            const currentHref = String(currentSection?.href ?? '')
+            const packagePath = String(book?.path?.path ?? '')
+            const currentPath =
+              currentHref && packagePath && book?.path?.resolve
+                ? book.path.resolve(currentHref)
+                : currentHref
+            const base = new URL(currentPath || '', 'https://epub.local/')
+            const resolved = new URL(rawHref, base)
+            if (resolved.origin === 'https://epub.local') {
+              const absolutePath = resolved.pathname.replace(/^\//, '')
+              const hash = resolved.hash || ''
+              const rawPath = rawHref.split('#')[0]
+              const candidates: string[] = [absolutePath]
+              // Some EPUBs write links relative to the OPF rather than the
+              // current document. Add that form as a compatibility fallback.
+              try {
+                if (rawPath) candidates.push(book.path.resolve(rawPath))
+              } catch {
+                /* ignore malformed root-relative link */
+              }
+              if (rawPath) candidates.push(rawPath)
+
+              let relative = ''
+              for (const candidate of candidates) {
+                const fromPackage =
+                  packagePath && book?.path?.relative
+                    ? book.path.relative(candidate)
+                    : candidate
+                try {
+                  const section = book?.spine?.get?.(fromPackage)
+                  if (section?.href) {
+                    relative = fromPackage
+                    break
+                  }
+                } catch {
+                  /* try next candidate */
+                }
+                if (!relative) relative = fromPackage
+              }
+              target = `${relative}${hash}`
+            } else if (/^(https?|mailto|tel):/i.test(resolved.protocol)) {
+              external = resolved.href
+            }
+          } catch {
+            // Let the usual anchor defaults handle malformed/exotic URLs.
+          }
+
+          if (external) {
+            event.preventDefault()
+            event.stopPropagation()
+            try {
+              window.open(external, '_blank', 'noopener,noreferrer')
+            } catch {
+              /* external handler unavailable in this host */
+            }
+            return
+          }
+          if (!target) return
+
+          event.preventDefault()
+          event.stopPropagation()
+          setSelection(null)
+          rendition.display(target).catch(() => setToast('无法跳转到该章节'))
+        }
+
         rendition.hooks.content.register((contents: any) => {
           installContentStyles(contents, settingsRef.current, PALETTES[settingsRef.current.theme])
+          const doc: Document | undefined = contents?.document
+          if (!doc || (doc as any).__edgeReaderLinksBound) return
+          ;(doc as any).__edgeReaderLinksBound = true
+          doc.addEventListener(
+            'click',
+            (event: MouseEvent) => {
+              const target = event.target as Element | null
+              const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null
+              if (!anchor) return
+              const href = anchor.getAttribute('href')?.trim() ?? ''
+              if (!href || /^(javascript:|data:)/i.test(href)) return
+              openContentLink(contents, event, anchor)
+            },
+            true,
+          )
+
+          // Events inside the chapter iframe do not bubble into the parent
+          // document. Forward the interactions the reader chrome and keyboard
+          // shortcuts need so the top bar wakes and keys keep turning pages.
+          const notify = () => window.dispatchEvent(new Event('edge-reader-wake'))
+          doc.addEventListener('pointerdown', notify, true)
+          doc.addEventListener('pointermove', notify, { capture: true, passive: true })
+          doc.addEventListener('wheel', notify, { capture: true, passive: true })
+          doc.addEventListener(
+            'keydown',
+            (event: KeyboardEvent) => {
+              const target = event.target as Element | null
+              if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+              const key = event.key
+              const lower = key.toLowerCase()
+              const relevant =
+                key === 'ArrowRight' || key === 'ArrowLeft' || key === 'PageDown' || key === 'PageUp' ||
+                key === ' ' || key === 'Escape' || lower === 'f' || lower === 'b' || lower === 't' ||
+                ((event.ctrlKey || event.metaKey) && lower === 'f')
+              if (!relevant) return
+              if (key === ' ' && target?.closest?.('a[href], button')) return
+              const forwarded = new KeyboardEvent('keydown', {
+                key,
+                code: event.code,
+                ctrlKey: event.ctrlKey,
+                metaKey: event.metaKey,
+                shiftKey: event.shiftKey,
+                altKey: event.altKey,
+                bubbles: true,
+                cancelable: true,
+              })
+              window.dispatchEvent(forwarded)
+              if (forwarded.defaultPrevented) {
+                event.preventDefault()
+                event.stopPropagation()
+              }
+            },
+            true,
+          )
         })
 
         const handleRelocated = (location: any) => {
@@ -272,8 +437,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           locRef.current = next
           setLoc(next)
           setSelection(null)
-          setIsSpread(rendition?.manager?.layout?.divisor === 2)
-          ttsRef.current.handleRelocated()
+            ttsRef.current.handleRelocated()
           window.clearTimeout(preloadTimer.current)
           preloadTimer.current = window.setTimeout(() => preloadRef.current(), 260)
         }
@@ -322,7 +486,6 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
         bootedRef.current = true
         setBooted(true)
-        setIsSpread(rendition?.manager?.layout?.divisor === 2)
 
         window.setTimeout(() => {
           if (disposed) return
@@ -390,13 +553,13 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     const rendition = renditionRef.current
     if (!rendition) return
     try {
-      rendition.spread(settings.spread === 'single' ? 'none' : 'auto')
+      rendition.spread(effectiveSingle ? 'none' : 'auto')
     } catch {
       /* ignore */
     }
     const t = window.setTimeout(repaginate, 90)
     return () => window.clearTimeout(t)
-  }, [settings.fontSize, settings.lineHeight, settings.font, settings.measure, settings.spread, repaginate])
+  }, [settings.fontSize, settings.lineHeight, settings.font, settings.measure, settings.spread, effectiveSingle, viewportWidth, repaginate])
 
   useEffect(() => {
     applyContentStyles()
@@ -428,6 +591,22 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   const preloadRef = useRef(preloadNeighbours)
   preloadRef.current = preloadNeighbours
 
+
+  // Reflow both on width changes and on the auto-spread threshold. Debounce
+  // so dragging a window edge does not continuously tear down pagination.
+  useEffect(() => {
+    let timer = 0
+    const sync = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => setViewportWidth(window.innerWidth), 120)
+    }
+    window.addEventListener('resize', sync)
+    return () => {
+      window.removeEventListener('resize', sync)
+      window.clearTimeout(timer)
+    }
+  }, [])
+
   // ------------------------------------------------------------- paging ----
   interface TurnJob {
     dir: 1 | -1
@@ -443,25 +622,62 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     if (dir > 0 && locRef.current.atEnd) return false
     if (dir < 0 && locRef.current.atStart) return false
 
+    const shouldAnimate = !rapid && !prefersReducedMotion()
+    const manager = rendition.manager as any
+    const container = manager?.container as HTMLElement | undefined
+    const delta = Number(manager?.layout?.delta)
+    const canTrackStep =
+      !!container &&
+      Number.isFinite(delta) &&
+      delta > 0 &&
+      manager.isPaginated === true &&
+      manager.settings?.axis === 'horizontal' &&
+      manager.settings?.direction !== 'rtl' &&
+      (dir > 0
+        ? container.scrollLeft + container.offsetWidth + delta <= container.scrollWidth + 1
+        : container.scrollLeft > 0)
+
+    if (shouldAnimate && canTrackStep && container) {
+      const startScroll = container.scrollLeft
+      let finished = false
+      try {
+        await animatePageScroll(container, dir > 0 ? delta : -delta)
+        manager.scrollLeft = container.scrollLeft
+        finished = true
+      } catch {
+        container.scrollLeft = startScroll
+      }
+      if (finished) {
+        await rendition.reportLocation()
+        return true
+      }
+    }
+
+    // A chapter boundary replaces the iframe, so there is no single live scroll
+    // track to animate. Fade the text while the continuous paper stays put.
+    let turned = false
     try {
-      if (dir > 0) await rendition.next()
-      else await rendition.prev()
+      if (shouldAnimate) {
+        const viewer = viewerRef.current
+        if (viewer) {
+          await fadePageContent(viewer, async () => {
+            if (dir > 0) await rendition.next()
+            else await rendition.prev()
+          })
+          turned = true
+        }
+      }
+      if (!turned) {
+        if (dir > 0) await rendition.next()
+        else await rendition.prev()
+        turned = true
+      }
     } catch {
       /* epub.js throws while a book is being torn down */
     }
 
-    const wrap = paperRef.current
-    if (wrap) {
-      // Held-key paging swaps instantly; a single tap gets the sheet motion.
-      wrap.classList.remove('turn-next', 'turn-prev')
-      if (!rapid) {
-        void wrap.offsetWidth
-        wrap.classList.add(dir > 0 ? 'turn-next' : 'turn-prev')
-        const done = () => wrap.classList.remove('turn-next', 'turn-prev')
-        wrap.addEventListener('animationend', done, { once: true })
-        window.setTimeout(done, 420)
-      }
-    }
+    if (!turned) return false
+    await rendition.reportLocation()
     return true
   }, [])
 
@@ -511,12 +727,14 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     window.addEventListener('pointerdown', wake)
     window.addEventListener('keydown', wake)
     window.addEventListener('wheel', wake, { passive: true })
+    window.addEventListener('edge-reader-wake', wake)
     wake()
     return () => {
       window.removeEventListener('pointermove', wake)
       window.removeEventListener('pointerdown', wake)
       window.removeEventListener('keydown', wake)
       window.removeEventListener('wheel', wake)
+      window.removeEventListener('edge-reader-wake', wake)
       window.clearTimeout(idleTimer.current)
     }
   }, [])
@@ -531,6 +749,15 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
       const el = e.target as HTMLElement | null
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
       const key = e.key
+      const lower = key.toLowerCase()
+      const primary = e.ctrlKey || e.metaKey
+      if (primary && lower === 'f') {
+        e.preventDefault()
+        setPanel('search')
+        return
+      }
+      // Leave Command/Control/Alt combinations to the host application/menu.
+      if (primary || e.altKey) return
       if (key === 'ArrowRight' || key === 'PageDown' || (key === ' ' && !e.shiftKey)) {
         e.preventDefault()
         void turn(1)
@@ -541,14 +768,11 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
         if (panel) setPanel(null)
         else if (inkActive) setInkActive(false)
         else if (selection) setSelection(null)
-      } else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'f') {
-        e.preventDefault()
-        setPanel('search')
-      } else if (key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 'f') {
         void toggleFullscreen()
-      } else if (key.toLowerCase() === 'b' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 'b') {
         toggleBookmark()
-      } else if (key.toLowerCase() === 't') {
+      } else if (lower === 't') {
         setPanel((p) => (p === 'toc' ? null : 'toc'))
       }
     }
@@ -557,18 +781,11 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panel, inkActive, selection, turn, loc.cfi])
 
-  useEffect(() => {
-    const onFs = () => setFullscreen(!!document.fullscreenElement)
-    document.addEventListener('fullscreenchange', onFs)
-    return () => document.removeEventListener('fullscreenchange', onFs)
-  }, [])
-
   async function toggleFullscreen() {
     try {
-      if (document.fullscreenElement) await document.exitFullscreen()
-      else await document.documentElement.requestFullscreen()
+      await toggleNativeFullscreen()
     } catch {
-      /* ignore */
+      /* Fullscreen may be unavailable in the current host. */
     }
   }
 
@@ -597,6 +814,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   function jumpTo(target?: string | null) {
     const rendition = renditionRef.current
     if (!rendition || !target) return
+    window.clearTimeout(searchTimer.current)
+    searchToken.current += 1
+    setSearching(false)
     setPanel(null)
     setSelection(null)
     rendition.display(target).catch(() => setToast('无法跳转到该位置'))
@@ -664,7 +884,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     const book = bookRef.current
     const q = query.trim()
     if (!book || !q) {
+      searchToken.current += 1
       setResults([])
+      setSearching(false)
       return
     }
     const token = ++searchToken.current
@@ -695,10 +917,30 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     setSearching(false)
   }
 
+  function scheduleSearch(query: string) {
+    setSearchQuery(query)
+    window.clearTimeout(searchTimer.current)
+    if (!query.trim()) {
+      searchToken.current += 1
+      setResults([])
+      setSearching(false)
+      return
+    }
+    searchTimer.current = window.setTimeout(() => void runSearch(query), 260)
+  }
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(searchTimer.current)
+      searchToken.current += 1
+    },
+    [],
+  )
+
   // ------------------------------------------------------------ rendering ---
   const pageKey = loc.cfi ?? ''
   const pageStrokes = ink[pageKey] ?? []
-  const bookWidth = settings.spread === 'single' ? Math.min(MEASURES[settings.measure], 780) : MEASURES[settings.measure]
+  const bookWidth = effectiveSingle ? Math.min(MEASURES[settings.measure], 780) : MEASURES[settings.measure]
 
   function commitStrokes(strokes: InkStroke[]) {
     if (!pageKey) return
@@ -762,7 +1004,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
               <button
                 className={`icon-btn ${panel === 'search' ? 'on' : ''}`}
                 onClick={() => setPanel((p) => (p === 'search' ? null : 'search'))}
-                title="搜索 (Ctrl+F)"
+                title={`搜索 (${shortcutLabel('F')})`}
                 aria-label="搜索"
               >
                 <Icon name="search" />
@@ -802,19 +1044,14 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
           <div className="stage">
             <div className="book-shell">
-              <div className={`book ${isSpread ? 'spread' : ''} ${inkActive ? 'inking' : ''}`} ref={paperRef} style={{ maxWidth: bookWidth }}>
-                {isSpread ? (
-                  <>
-                    <div className="page-sheet left" aria-hidden="true" />
-                    <div className="page-sheet right" aria-hidden="true" />
-                  </>
-                ) : (
-                  <div className="page-sheet single" aria-hidden="true" />
-                )}
+              <div
+                className={`book ${inkActive ? 'inking' : ''}`}
+                style={{ '--reader-measure': `${bookWidth}px` } as CSSProperties}
+              >
                 <button className="page-hit left" onClick={() => void turn(-1)} aria-label="上一页" tabIndex={-1} />
                 <button className="page-hit right" onClick={() => void turn(1)} aria-label="下一页" tabIndex={-1} />
-                <div className="viewer-wrap" ref={viewerWrapRef}>
-                  <div className={`viewer ${isSpread ? 'is-spread' : ''}`} ref={viewerRef} />
+                <div className="viewer-wrap">
+                  <div className="viewer" ref={viewerRef} />
                   <InkLayer
                     active={inkActive}
                     strokes={pageStrokes}
@@ -885,10 +1122,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           {panel === 'search' && (
             <SearchPanel
               query={searchQuery}
-              onQuery={(q) => {
-                setSearchQuery(q)
-                void runSearch(q)
-              }}
+              onQuery={scheduleSearch}
               results={results}
               searching={searching}
               progress={searchProgress}

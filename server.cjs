@@ -47,7 +47,8 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/' || pathname === '') pathname = '/index.html'
   const file = path.normalize(path.join(ROOT, pathname))
-  if (!file.startsWith(ROOT)) {
+  const relative = path.relative(ROOT, file)
+  if (!relative || relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) {
     res.writeHead(403).end('Forbidden')
     return
   }
@@ -59,6 +60,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
     })
     res.end(data)
   })

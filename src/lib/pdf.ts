@@ -55,9 +55,10 @@ export async function readPdfMeta(data: ArrayBuffer, fileName: string): Promise<
     }
 
     const fallback = fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim()
+    const genericTitle = !title || /\.(?:html?|pdf)$/i.test(title) || /^(?:untitled|无标题)$/i.test(title)
     return {
       id: uid(),
-      title: title || fallback || '未命名 PDF',
+      title: genericTitle ? fallback || '未命名 PDF' : title,
       author: author || 'PDF 文档',
       cover,
       fileName,
