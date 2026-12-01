@@ -1,0 +1,1284 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import 'pdfjs-dist/web/pdf_viewer.css'
+import type { BookMeta, InkStroke, PdfBookmark, PdfHighlight, PdfState } from '../../types'
+import { EMPTY_BOOK_STATE } from '../../types'
+import { getBookFile, getBookState, saveBookState } from '../../lib/db'
+import { openPdf, pageText, type PDFDocument, type PDFTask } from '../../lib/pdf'
+import { PALETTES, paletteVars } from '../../lib/theme'
+import { clamp, debounce, pct, relTime, uid } from '../../lib/util'
+import { Icon } from '../Icon'
+import InkToolbar, { type InkTool } from '../reader/InkToolbar'
+import ReadAloudBar from '../reader/ReadAloudBar'
+import SelectionToolbar from '../reader/SelectionToolbar'
+import PdfPageView, { type PdfSelection } from './PdfPageView'
+
+const HIGHLIGHT_COLORS = ['#f6c344', '#8fd694', '#8ec5ff', '#ff9db1']
+const PAGE_GAP = 18
+const STAGE_PAD = 28
+
+interface Props {
+  meta: BookMeta
+  onBack: () => void
+  onMetaChange: (patch: Partial<BookMeta>) => void
+}
+
+interface OutlineItem {
+  title: string
+  page: number
+  depth: number
+}
+
+interface SearchHit {
+  page: number
+  count: number
+  snippet: string
+}
+
+interface View {
+  pages: number[]
+}
+
+export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const docRef = useRef<PDFDocument | null>(null)
+  const taskRef = useRef<PDFTask | null>(null)
+  const textCache = useRef<Map<number, string>>(new Map())
+  const pageInputFocused = useRef(false)
+  const metaChangeRef = useRef(onMetaChange)
+  metaChangeRef.current = onMetaChange
+
+  const [doc, setDoc] = useState<PDFDocument | null>(null)
+  const [sizes, setSizes] = useState<{ w: number; h: number }[]>([])
+  const [loading, setLoading] = useState('正在打开 PDF…')
+  const [error, setError] = useState<string | null>(null)
+
+  const [page, setPage] = useState(1)
+  const [pageInput, setPageInput] = useState('1')
+  const [spread, setSpread] = useState<'single' | 'double'>('double')
+  const [fit, setFit] = useState<'width' | 'page' | 'custom'>('page')
+  const [scale, setScale] = useState(1)
+  const [rotation, setRotation] = useState(0)
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 })
+  const [sliding, setSliding] = useState(false)
+  const [mode, setMode] = useState<'paged' | 'continuous'>('paged')
+
+  const [ink, setInk] = useState<Record<number, InkStroke[]>>({})
+  const [highlights, setHighlights] = useState<PdfHighlight[]>([])
+  const [bookmarks, setBookmarks] = useState<PdfBookmark[]>([])
+  const [inkActive, setInkActive] = useState(false)
+  const [inkTool, setInkTool] = useState<InkTool>('pen')
+  const [inkColor, setInkColor] = useState('#c62828')
+  const [inkWidth, setInkWidth] = useState(2.2)
+
+  const [panel, setPanel] = useState<null | 'outline' | 'search' | 'notes'>(null)
+  const [outline, setOutline] = useState<OutlineItem[]>([])
+  const [outlineTab, setOutlineTab] = useState<'toc' | 'marks'>('toc')
+  const [selection, setSelection] = useState<PdfSelection | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchInput, setSearchInput] = useState('')
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([])
+  const [searching, setSearching] = useState(false)
+  const [searchProgress, setSearchProgress] = useState(0)
+
+  const [ttsActive, setTtsActive] = useState(false)
+  const [ttsPaused, setTtsPaused] = useState(false)
+  const [ttsRate, setTtsRate] = useState(1)
+  const [ttsVoice, setTtsVoice] = useState('')
+  const [ttsVoices, setTtsVoices] = useState<SpeechSynthesisVoice[]>([])
+  const [ttsText, setTtsText] = useState('')
+
+  const [fullscreen, setFullscreen] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+
+  const numPages = doc?.numPages ?? 0
+  const palette = PALETTES.light
+  const rotated = rotation % 180 !== 0
+
+  const displaySize = useCallback(
+    (index: number) => {
+      const s = sizes[index]
+      if (!s) return { w: 0, h: 0 }
+      return rotated ? { w: s.h, h: s.w } : { w: s.w, h: s.h }
+    },
+    [sizes, rotated],
+  )
+
+  // Page layout: double-page mode keeps the cover alone, then pairs 2-3, 4-5…
+  const views = useMemo<View[]>(() => {
+    if (!numPages) return []
+    if (spread === 'single') return Array.from({ length: numPages }, (_, i) => ({ pages: [i + 1] }))
+    const list: View[] = [{ pages: [1] }]
+    for (let p = 2; p <= numPages; p += 2) {
+      list.push({ pages: p + 1 <= numPages ? [p, p + 1] : [p] })
+    }
+    return list
+  }, [numPages, spread])
+
+  const viewIndex = useMemo(() => {
+    if (!views.length) return 0
+    const idx = views.findIndex((v) => v.pages.includes(page))
+    return idx < 0 ? 0 : idx
+  }, [views, page])
+
+  const activeView = views[viewIndex]
+  const viewWidth = stageSize.w
+  const pageCountLabel =
+    mode === 'continuous'
+      ? String(page)
+      : activeView
+        ? activeView.pages.length > 1
+          ? `${activeView.pages[0]}–${activeView.pages[activeView.pages.length - 1]}`
+          : String(activeView.pages[0])
+        : '—'
+
+  // --------------------------------------------------------------- bookmarks
+  const bookmarked = useMemo(() => bookmarks.some((b) => b.page === page), [bookmarks, page])
+
+  const toggleBookmark = useCallback(() => {
+    if (!numPages) return
+    const existing = bookmarks.find((b) => b.page === page)
+    if (existing) {
+      setBookmarks((prev) => prev.filter((b) => b.id !== existing.id))
+      setToast('已移除书签')
+      return
+    }
+    const label =
+      mode === 'paged' && activeView && activeView.pages.length > 1
+        ? `第 ${activeView.pages[0]}–${activeView.pages[activeView.pages.length - 1]} 页`
+        : `第 ${page} 页`
+    const bookmark: PdfBookmark = { id: uid(), page, label, createdAt: Date.now() }
+    setBookmarks((prev) => [...prev, bookmark].sort((a, b) => a.page - b.page))
+    setToast('已添加书签')
+  }, [numPages, bookmarks, page, mode, activeView])
+
+  function removeBookmark(id: string) {
+    setBookmarks((prev) => prev.filter((b) => b.id !== id))
+  }
+
+  // ------------------------------------------------------------- persistence
+  const persist = useMemo(
+    () =>
+      debounce((state: PdfState, progress: number) => {
+        saveBookState(meta.id, {
+          ...EMPTY_BOOK_STATE,
+          location: String(state.page ?? 1),
+          progress,
+          pdf: state,
+        }).catch(() => {})
+      }, 400),
+    [meta.id],
+  )
+
+  useEffect(() => {
+    if (!doc) return
+    const state: PdfState = { page, scale, rotation, fit, spread, mode, ink, highlights, bookmarks }
+    persist(state, numPages ? page / numPages : 0)
+    metaChangeRef.current({
+      progress: numPages ? page / numPages : 0,
+      location: String(page),
+      lastOpenedAt: Date.now(),
+    })
+  }, [doc, page, scale, rotation, fit, spread, mode, ink, highlights, bookmarks, numPages, persist])
+
+  useEffect(() => {
+    if (!toast) return
+    const t = window.setTimeout(() => setToast(null), 2600)
+    return () => window.clearTimeout(t)
+  }, [toast])
+
+  // --------------------------------------------------------------- document
+  useEffect(() => {
+    let disposed = false
+    ;(async () => {
+      try {
+        setLoading('正在打开 PDF…')
+        const file = await getBookFile(meta.id)
+        if (!file) throw new Error('没有找到这个 PDF 文件')
+        const stored = (await getBookState(meta.id)) ?? EMPTY_BOOK_STATE
+        const pdfState: PdfState = stored.pdf ?? { ink: {}, highlights: [] }
+        setInk(pdfState.ink ?? {})
+        setHighlights(pdfState.highlights ?? [])
+        setBookmarks(pdfState.bookmarks ?? [])
+        if (pdfState.rotation) setRotation(pdfState.rotation)
+        if (pdfState.fit) setFit(pdfState.fit)
+        if (pdfState.scale) setScale(pdfState.scale)
+        if (pdfState.spread) setSpread(pdfState.spread)
+        if (pdfState.mode) setMode(pdfState.mode)
+
+        const { doc: d, task } = await openPdf(file)
+        if (disposed) {
+          await task.destroy()
+          return
+        }
+        taskRef.current = task
+        docRef.current = d
+        setDoc(d)
+        setLoading(`正在解析 PDF（共 ${d.numPages} 页）…`)
+
+        const next: { w: number; h: number }[] = []
+        for (let i = 1; i <= d.numPages; i++) {
+          const p = await d.getPage(i)
+          const vp = p.getViewport({ scale: 1, rotation: 0 })
+          next.push({ w: vp.width, h: vp.height })
+        }
+        if (disposed) return
+        setSizes(next)
+        setPage(clamp(Number(stored.location) || pdfState.page || 1, 1, d.numPages))
+        setPageInput(String(clamp(Number(stored.location) || pdfState.page || 1, 1, d.numPages)))
+
+        try {
+          const raw = await d.getOutline()
+          if (raw?.length) {
+            const items: OutlineItem[] = []
+            const walk = async (nodes: any[], depth: number) => {
+              for (const node of nodes) {
+                let target: number | null = null
+                try {
+                  let dest = node.dest
+                  if (typeof dest === 'string') dest = await d.getDestination(dest)
+                  if (Array.isArray(dest) && dest[0]) {
+                    target = (await d.getPageIndex(dest[0])) + 1
+                  }
+                } catch {
+                  target = null
+                }
+                if (target) items.push({ title: String(node.title || '未命名'), page: target, depth })
+                if (node.items?.length) await walk(node.items, depth + 1)
+              }
+            }
+            await walk(raw, 0)
+            if (!disposed) setOutline(items)
+          }
+        } catch {
+          /* outline is optional */
+        }
+        if (!disposed) setLoading('')
+      } catch (e: any) {
+        console.error(e)
+        if (!disposed) {
+          setError(e?.message || '无法打开这个 PDF')
+          setLoading('')
+        }
+      }
+    })()
+    return () => {
+      disposed = true
+      textCache.current.clear()
+      try {
+        void taskRef.current?.destroy()
+      } catch {
+        /* ignore */
+      }
+      taskRef.current = null
+      docRef.current = null
+      setDoc(null)
+    }
+  }, [meta.id])
+
+  // ------------------------------------------------------------ stage size
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const update = () => setStageSize({ w: stage.clientWidth, h: stage.clientHeight })
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(stage)
+    return () => ro.disconnect()
+  }, [])
+
+  // ----------------------------------------------------------- fit scale
+  useEffect(() => {
+    if (!sizes.length || fit === 'custom' || !stageSize.w) return
+    const base = displaySize(0)
+    if (!base.w || !base.h) return
+    const perPageWidth =
+      mode === 'continuous'
+        ? stageSize.w - STAGE_PAD * 2
+        : spread === 'double' && numPages > 1
+          ? (stageSize.w - STAGE_PAD * 2 - PAGE_GAP) / 2
+          : stageSize.w - STAGE_PAD * 2
+    const fitWidth = perPageWidth / base.w
+    const fitPage = Math.min(fitWidth, (stageSize.h - STAGE_PAD * 2 - 36) / base.h)
+    const next = clamp(fit === 'width' ? fitWidth : fitPage, 0.2, 5)
+    setScale(next)
+  }, [sizes, fit, stageSize, rotation, spread, numPages, mode, displaySize])
+
+  // Keep the current page inside the (possibly re-paired) view after a mode change.
+  useEffect(() => {
+    if (!views.length) return
+    const p = viewIndex >= 0 ? page : 1
+    const match = views.findIndex((v) => v.pages.includes(p))
+    if (match < 0 && views[0]) setPage(views[0].pages[0])
+  }, [views, page, viewIndex])
+
+  // ------------------------------------------------------- continuous mode
+  const contRefs = useRef<Array<HTMLDivElement | null>>([])
+  const scrollRaf = useRef(0)
+
+  const scrollToPageInstant = useCallback((target: number) => {
+    const stage = stageRef.current
+    const el = contRefs.current[target - 1]
+    if (!stage || !el) return
+    const top = el.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop
+    stage.scrollTop = Math.max(0, top - 12)
+  }, [])
+
+  const onStageScroll = useCallback(() => {
+    if (mode !== 'continuous') return
+    if (scrollRaf.current) return
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0
+      const stage = stageRef.current
+      if (!stage) return
+      const anchor = stage.scrollTop + stage.clientHeight * 0.35
+      let idx = 0
+      for (let i = 0; i < contRefs.current.length; i++) {
+        const el = contRefs.current[i]
+        if (!el) continue
+        const top = el.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop
+        if (top <= anchor) idx = i
+      }
+      const next = idx + 1
+      if (next !== page) setPage(next)
+      if (!pageInputFocused.current) setPageInput(String(next))
+    })
+  }, [mode, page])
+
+  // Switching views should keep the reader on the same page.
+  useEffect(() => {
+    if (!sizes.length) return
+    if (mode === 'continuous') {
+      const t = window.setTimeout(() => scrollToPageInstant(page), 60)
+      return () => window.clearTimeout(t)
+    }
+    if (stageRef.current) stageRef.current.scrollTop = 0
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, sizes.length])
+
+  // -------------------------------------------------------------- turning
+  const slideTimer = useRef<number | undefined>(undefined)
+  const goToView = useCallback(
+    (target: number, smooth = true) => {
+      if (!views.length) return
+      const next = clamp(target, 0, views.length - 1)
+      if (next === viewIndex && views[next]?.pages.includes(page)) return
+      if (smooth) {
+        setSliding(true)
+        window.clearTimeout(slideTimer.current)
+        slideTimer.current = window.setTimeout(() => setSliding(false), 340)
+      }
+      setPage(views[next].pages[0])
+      setPageInput(String(views[next].pages[0]))
+      if (stageRef.current) stageRef.current.scrollTop = 0
+    },
+    [views, viewIndex, page],
+  )
+
+  const goToPage = useCallback(
+    (n: number, smooth = true) => {
+      const target = clamp(Math.round(n), 1, numPages || 1)
+      if (mode === 'continuous') {
+        setPage(target)
+        setPageInput(String(target))
+        const stage = stageRef.current
+        const el = contRefs.current[target - 1]
+        if (stage && el) {
+          const top = el.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop
+          stage.scrollTo({ top: Math.max(0, top - 12), behavior: smooth ? 'smooth' : 'auto' })
+        }
+        return
+      }
+      if (!views.length) return
+      const idx = views.findIndex((v) => v.pages.includes(target))
+      const resolved = idx < 0 ? 0 : idx
+      // Long jumps (outline, search) should land instantly instead of sliding
+      // through hundreds of spreads.
+      const far = Math.abs(resolved - viewIndex) > 2
+      goToView(resolved, smooth && !far)
+      const first = views[resolved]?.pages[0]
+      if (first) setPageInput(String(first))
+    },
+    [views, numPages, goToView, viewIndex, mode],
+  )
+
+  const stepView = useCallback(
+    (delta: number) => {
+      if (mode === 'continuous') {
+        goToPage(page + delta)
+        return
+      }
+      goToView(viewIndex + delta)
+    },
+    [mode, page, goToPage, goToView, viewIndex],
+  )
+
+  // --------------------------------------------------------------- zooming
+  function zoom(delta: 1 | -1) {
+    setFit('custom')
+    setScale((s) => clamp(Number((s * (delta > 0 ? 1.15 : 1 / 1.15)).toFixed(3)), 0.2, 5))
+  }
+
+  function rotate() {
+    setRotation((r) => (r + 90) % 360)
+  }
+
+  // ------------------------------------------------------------- shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+        if (e.key === 'Enter') (el as HTMLInputElement).blur()
+        return
+      }
+      if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) {
+        e.preventDefault()
+        stepView(1)
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)) {
+        e.preventDefault()
+        stepView(-1)
+      } else if (e.key === 'Home') {
+        e.preventDefault()
+        if (mode === 'continuous') goToPage(1)
+        else goToView(0)
+      } else if (e.key === 'End') {
+        e.preventDefault()
+        if (mode === 'continuous') goToPage(numPages)
+        else goToView(views.length - 1)
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault()
+        zoom(1)
+      } else if (e.key === '-') {
+        e.preventDefault()
+        zoom(-1)
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        setPanel('search')
+      } else if (e.key === 'Escape') {
+        if (panel) setPanel(null)
+        else if (inkActive) setInkActive(false)
+        else if (selection) setSelection(null)
+      } else if (e.key.toLowerCase() === 'b' && !e.ctrlKey && !e.metaKey) {
+        toggleBookmark()
+      } else if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey) {
+        void toggleFullscreen()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel, inkActive, selection, stepView, goToView, views.length, mode, goToPage, numPages, toggleBookmark])
+
+  useEffect(() => {
+    const onFs = () => setFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', onFs)
+    return () => document.removeEventListener('fullscreenchange', onFs)
+  }, [])
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else await document.documentElement.requestFullscreen()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // ------------------------------------------------------------------- ink
+  function commitInk(pageNumber: number, strokes: InkStroke[]) {
+    setInk((prev) => {
+      const next = { ...prev }
+      if (strokes.length) next[pageNumber] = strokes
+      else delete next[pageNumber]
+      return next
+    })
+  }
+
+  // ------------------------------------------------------------- highlights
+  function addHighlight(color: string) {
+    const sel = selection
+    if (!sel) return
+    const highlight: PdfHighlight = {
+      id: uid(),
+      page: sel.page,
+      rects: sel.rects,
+      color,
+      text: sel.text.slice(0, 500),
+      createdAt: Date.now(),
+    }
+    setHighlights((prev) => [highlight, ...prev])
+    setSelection(null)
+    window.getSelection()?.removeAllRanges()
+    setToast('已高亮所选文字')
+  }
+
+  async function copySelection() {
+    if (!selection) return
+    try {
+      await navigator.clipboard.writeText(selection.text)
+      setToast('已复制')
+    } catch {
+      setToast('复制失败')
+    }
+    setSelection(null)
+  }
+
+  function removeHighlight(id: string) {
+    setHighlights((prev) => prev.filter((h) => h.id !== id))
+  }
+
+  // ------------------------------------------------------------------ search
+  const searchToken = useRef(0)
+  async function runSearch(query: string) {
+    const d = docRef.current
+    const q = query.trim()
+    if (!d || !q) {
+      setSearchHits([])
+      return
+    }
+    const token = ++searchToken.current
+    setSearchQuery(q)
+    setSearching(true)
+    setSearchProgress(0)
+    setSearchHits([])
+    const hits: SearchHit[] = []
+    const needle = q.normalize('NFKC').toLowerCase()
+    let processed = 0
+    let cursor = 0
+    const total = d.numPages
+    const scanPage = async (i: number) => {
+      try {
+        let text = textCache.current.get(i)
+        if (text === undefined) {
+          text = await pageText(d, i)
+          textCache.current.set(i, text)
+        }
+        const lower = text.toLowerCase()
+        let count = 0
+        let from = 0
+        let at = lower.indexOf(needle, from)
+        let firstAt = -1
+        while (at !== -1) {
+          if (count === 0) firstAt = at
+          count++
+          from = at + needle.length
+          at = lower.indexOf(needle, from)
+          if (count > 200) break
+        }
+        if (count) {
+          const start = Math.max(0, firstAt - 26)
+          hits.push({
+            page: i,
+            count,
+            snippet: (start > 0 ? '…' : '') + text.slice(start, firstAt + q.length + 42) + '…',
+          })
+        }
+      } catch {
+        /* skip unreadable page */
+      }
+      processed++
+      if (processed % 8 === 0) setSearchProgress(Math.round((processed / total) * 100))
+    }
+    const worker = async () => {
+      while (true) {
+        if (token !== searchToken.current) return
+        const idx = cursor++
+        if (idx >= total) return
+        await scanPage(idx + 1)
+      }
+    }
+    await Promise.all(Array.from({ length: 4 }, worker))
+    if (token !== searchToken.current) return
+    hits.sort((a, b) => a.page - b.page)
+    setSearchHits(hits.slice(0, 200))
+    setSearching(false)
+    setSearchProgress(100)
+  }
+
+  function jumpToHit(hit: SearchHit) {
+    setPanel(null)
+    setSearchQuery(searchInput)
+    goToPage(hit.page)
+  }
+
+  // -------------------------------------------------------------- read aloud
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : null
+  const ttsRef = useRef({
+    queue: [] as string[],
+    index: 0,
+    token: 0,
+    active: false,
+    paused: false,
+    page: 1,
+    rate: 1,
+    voice: '',
+    voices: [] as SpeechSynthesisVoice[],
+  })
+
+  useEffect(() => {
+    if (!synth) return
+    const load = () => {
+      const list = synth.getVoices()
+      ttsRef.current.voices = list
+      setTtsVoices(list)
+      if (!ttsRef.current.voice && list.length) {
+        const score = (v: SpeechSynthesisVoice) => {
+          const id = `${v.lang} ${v.name}`
+          let s = 0
+          if (/zh[-_]?CN|zh[-_]?Hans/i.test(v.lang)) s += 6
+          else if (/^zh/i.test(v.lang)) s += 2
+          if (/xiaoxiao|yunxi|huihui|yaoyao|natural/i.test(v.name)) s += 3
+          if (/cantonese|zh[-_]HK|粵/i.test(id)) s -= 6
+          return s
+        }
+        const best = list.reduce((a, b) => (score(b) > score(a) ? b : a), list[0])
+        ttsRef.current.voice = best.voiceURI
+        setTtsVoice(best.voiceURI)
+      }
+    }
+    load()
+    synth.onvoiceschanged = load
+    return () => {
+      if (synth) synth.onvoiceschanged = null
+    }
+  }, [synth])
+
+  const stopTts = useCallback(() => {
+    ttsRef.current.active = false
+    ttsRef.current.token++
+    setTtsActive(false)
+    setTtsPaused(false)
+    setTtsText('')
+    try {
+      synth?.cancel()
+    } catch {
+      /* ignore */
+    }
+  }, [synth])
+
+  useEffect(() => () => stopTts(), [stopTts])
+
+  async function speakPage(pageNumber: number) {
+    const d = docRef.current
+    if (!d || !ttsRef.current.active) return
+    let text = textCache.current.get(pageNumber)
+    if (text === undefined) {
+      text = await pageText(d, pageNumber)
+      textCache.current.set(pageNumber, text)
+    }
+    const sentences = text.match(/[^。！？!?；;\n]+[。！？!?；;]?/g)?.map((s) => s.trim()).filter(Boolean) ?? []
+    ttsRef.current.page = pageNumber
+    ttsRef.current.queue = sentences
+    ttsRef.current.index = 0
+    speakAt(0)
+  }
+
+  function speakAt(index: number) {
+    const t = ttsRef.current
+    if (!t.active || !synth) return
+    if (index >= t.queue.length) {
+      const next = t.page + 1
+      if (next > (docRef.current?.numPages ?? 0)) {
+        stopTts()
+        return
+      }
+      goToPage(next, false)
+      t.active = true
+      t.token++
+      window.setTimeout(() => {
+        if (t.active) void speakPage(next)
+      }, 350)
+      return
+    }
+    t.index = index
+    const sentence = t.queue[index]
+    setTtsText(sentence)
+    const token = ++t.token
+    const utter = new SpeechSynthesisUtterance(sentence)
+    utter.lang = /[\u4e00-\u9fff]/.test(sentence) ? 'zh-CN' : 'en-US'
+    utter.rate = t.rate
+    const voice = t.voices.find((v) => v.voiceURI === t.voice)
+    if (voice) utter.voice = voice
+    utter.onend = () => {
+      if (token !== t.token || !t.active) return
+      speakAt(index + 1)
+    }
+    utter.onerror = () => {
+      if (token !== t.token || !t.active) return
+      speakAt(index + 1)
+    }
+    try {
+      synth.cancel()
+      synth.speak(utter)
+    } catch {
+      speakAt(index + 1)
+    }
+  }
+
+  function startTts() {
+    if (!synth) return
+    const t = ttsRef.current
+    t.active = true
+    t.paused = false
+    t.page = page
+    setTtsActive(true)
+    setTtsPaused(false)
+    void speakPage(page)
+  }
+
+  function pauseTts() {
+    if (!ttsRef.current.active) return
+    ttsRef.current.paused = true
+    setTtsPaused(true)
+    synth?.pause()
+  }
+
+  function resumeTts() {
+    ttsRef.current.paused = false
+    setTtsPaused(false)
+    synth?.resume()
+  }
+
+  function changeTtsRate(rate: number) {
+    ttsRef.current.rate = rate
+    setTtsRate(rate)
+    if (ttsRef.current.active && !ttsRef.current.paused) {
+      ttsRef.current.token++
+      synth?.cancel()
+      speakAt(ttsRef.current.index)
+    }
+  }
+
+  function changeTtsVoice(uri: string) {
+    ttsRef.current.voice = uri
+    setTtsVoice(uri)
+    if (ttsRef.current.active && !ttsRef.current.paused) {
+      ttsRef.current.token++
+      synth?.cancel()
+      speakAt(ttsRef.current.index)
+    }
+  }
+
+  // ------------------------------------------------------------------ render
+  const pageWidth = displaySize(0).w * scale
+  const pageHeight = displaySize(0).h * scale
+  const trackWidth = viewWidth * views.length
+  const inkCount = ink[page]?.length ?? 0
+
+  const renderPageShell = (
+    pageNumber: number,
+    visible: boolean,
+    ref?: (el: HTMLDivElement | null) => void,
+  ) => {
+    const size = displaySize(pageNumber - 1)
+    return (
+      <div
+        className="pdf-page-shell"
+        key={pageNumber}
+        ref={ref}
+        style={{
+          width: `${Math.max(1, size.w * scale)}px`,
+          height: `${Math.max(1, size.h * scale)}px`,
+        }}
+      >
+        {doc && visible ? (
+          <PdfPageView
+            pdf={doc}
+            pageNumber={pageNumber}
+            width={size.w * scale}
+            height={size.h * scale}
+            scale={scale}
+            rotation={rotation}
+            visible={visible}
+            inkActive={inkActive}
+            inkTool={inkTool}
+            inkColor={inkColor}
+            inkWidth={inkWidth}
+            strokes={ink[pageNumber] ?? []}
+            highlights={highlights.filter((h) => h.page === pageNumber)}
+            searchQuery={searchQuery}
+            ttsText={ttsText}
+            onInkCommit={commitInk}
+            onSelect={(sel) => setSelection(sel)}
+            onVisiblePage={() => {}}
+          />
+        ) : (
+          <div className="pdf-placeholder">{pageNumber}</div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="pdf-reader" style={paletteVars(palette) as CSSProperties}>
+      {error ? (
+        <div className="reader-error">
+          <Icon name="book" size={48} />
+          <h2>打不开这个 PDF</h2>
+          <p>{error}</p>
+          <button className="btn primary" onClick={onBack}>
+            返回书架
+          </button>
+        </div>
+      ) : (
+        <>
+          <header className="pdf-topbar">
+            <button className="icon-btn" onClick={onBack} title="返回书架" aria-label="返回书架">
+              <Icon name="back" />
+            </button>
+            <div className="pdf-doc">
+              {meta.cover ? <img src={meta.cover} alt="" /> : null}
+              <div className="pdf-doc-text">
+                <div className="pdf-title">{meta.title}</div>
+                <div className="pdf-sub">{doc ? `PDF · ${numPages} 页` : '正在打开…'}</div>
+              </div>
+            </div>
+
+            <div className="pdf-tools">
+              <div className="pdf-pagebox">
+                <input
+                  value={pageInput}
+                  inputMode="numeric"
+                  onFocus={() => {
+                    pageInputFocused.current = true
+                  }}
+                  onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ''))}
+                  onBlur={() => {
+                    pageInputFocused.current = false
+                    goToPage(Number(pageInput) || page)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      ;(e.target as HTMLInputElement).blur()
+                      goToPage(Number(pageInput) || page)
+                    }
+                  }}
+                  aria-label="页码"
+                />
+                <span>/ {numPages || '—'}</span>
+              </div>
+
+              <div className="pdf-zoom">
+                <button className="icon-btn" onClick={() => zoom(-1)} title="缩小 (Ctrl -)" aria-label="缩小">
+                  <Icon name="zoom-out" size={18} />
+                </button>
+                <button
+                  className="pdf-zoom-value"
+                  onClick={() => {
+                    setFit('custom')
+                    setScale(4 / 3)
+                  }}
+                  title="实际大小"
+                >
+                  {Math.round(scale * 75)}%
+                </button>
+                <button className="icon-btn" onClick={() => zoom(1)} title="放大 (Ctrl +)" aria-label="放大">
+                  <Icon name="zoom-in" size={18} />
+                </button>
+              </div>
+
+              <button
+                className={`icon-btn ${fit === 'width' ? 'on' : ''}`}
+                onClick={() => setFit('width')}
+                title="适合宽度"
+                aria-label="适合宽度"
+              >
+                <Icon name="fit-width" size={18} />
+              </button>
+              <button
+                className={`icon-btn ${fit === 'page' ? 'on' : ''}`}
+                onClick={() => setFit('page')}
+                title="适合页面"
+                aria-label="适合页面"
+              >
+                <Icon name="fit-page" size={18} />
+              </button>
+              <button className="icon-btn" onClick={rotate} title="旋转 90°" aria-label="旋转">
+                <Icon name="rotate" size={18} />
+              </button>
+              <span className="pdf-sep" />
+              <button
+                className={`icon-btn ${mode === 'paged' && spread === 'single' ? 'on' : ''}`}
+                onClick={() => {
+                  setMode('paged')
+                  setSpread('single')
+                  setFit('page')
+                }}
+                title="单页视图"
+                aria-label="单页视图"
+              >
+                <Icon name="view-single" size={18} />
+              </button>
+              <button
+                className={`icon-btn ${mode === 'paged' && spread === 'double' ? 'on' : ''}`}
+                onClick={() => {
+                  setMode('paged')
+                  setSpread('double')
+                  setFit('page')
+                }}
+                title="双页视图"
+                aria-label="双页视图"
+              >
+                <Icon name="view-double" size={18} />
+              </button>
+              <button
+                className={`icon-btn ${mode === 'continuous' ? 'on' : ''}`}
+                onClick={() => {
+                  setMode('continuous')
+                  setFit('width')
+                }}
+                title="连续滚动"
+                aria-label="连续滚动"
+              >
+                <Icon name="view-continuous" size={18} />
+              </button>
+
+              <span className="pdf-sep" />
+
+              <button
+                className={`icon-btn ${panel === 'search' ? 'on' : ''}`}
+                onClick={() => setPanel((p) => (p === 'search' ? null : 'search'))}
+                title="搜索 (Ctrl+F)"
+                aria-label="搜索"
+              >
+                <Icon name="search" />
+              </button>
+              <button
+                className={`icon-btn ${ttsActive ? 'on' : ''}`}
+                onClick={() => (ttsActive ? stopTts() : startTts())}
+                title="朗读"
+                aria-label="朗读"
+              >
+                <Icon name="read" />
+              </button>
+              <button
+                className={`icon-btn ${bookmarked ? 'on' : ''}`}
+                onClick={toggleBookmark}
+                title="书签 (B)"
+                aria-label="书签"
+              >
+                <Icon name="bookmark" filled={bookmarked} />
+              </button>
+              <button
+                className={`icon-btn ${inkActive ? 'on' : ''}`}
+                onClick={() => {
+                  setInkActive((v) => !v)
+                  setPanel(null)
+                }}
+                title="墨迹批注"
+                aria-label="墨迹批注"
+              >
+                <Icon name="pen" />
+              </button>
+              <button
+                className={`icon-btn ${panel === 'notes' ? 'on' : ''}`}
+                onClick={() => setPanel((p) => (p === 'notes' ? null : 'notes'))}
+                title="高亮"
+                aria-label="高亮"
+              >
+                <Icon name="note" />
+              </button>
+              <button
+                className={`icon-btn ${panel === 'outline' ? 'on' : ''}`}
+                onClick={() => setPanel((p) => (p === 'outline' ? null : 'outline'))}
+                title="书签与目录"
+                aria-label="书签与目录"
+              >
+                <Icon name="toc" />
+              </button>
+              <button className="icon-btn" onClick={toggleFullscreen} title="全屏 (F)" aria-label="全屏">
+                <Icon name="fullscreen" />
+              </button>
+            </div>
+          </header>
+
+          <div className={`pdf-stage ${mode === 'continuous' ? 'is-continuous' : ''}`} ref={stageRef} onScroll={onStageScroll}>
+            {mode === 'continuous' ? (
+              <div className="pdf-continuous">
+                {sizes.map((_, i) =>
+                  renderPageShell(i + 1, Math.abs(i + 1 - page) <= 2, (el) => {
+                    contRefs.current[i] = el
+                  }),
+                )}
+              </div>
+            ) : (
+              <div
+                className={`pdf-track ${sliding ? 'sliding' : ''}`}
+                style={{
+                  width: trackWidth || undefined,
+                  transform: `translateX(-${viewIndex * viewWidth}px)`,
+                }}
+              >
+                {views.map((view, vi) => (
+                  <div className="pdf-view" key={vi} style={{ width: viewWidth || undefined }}>
+                    {view.pages.map((pageNumber) =>
+                      renderPageShell(pageNumber, Math.abs(vi - viewIndex) <= 1),
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            className="pdf-nav left"
+            onClick={() => stepView(-1)}
+            aria-label="上一页"
+            disabled={mode === 'continuous' ? page <= 1 : viewIndex <= 0}
+          >
+            <Icon name="chevron-left" size={24} />
+          </button>
+          <button
+            className="pdf-nav right"
+            onClick={() => stepView(1)}
+            aria-label="下一页"
+            disabled={mode === 'continuous' ? page >= numPages : viewIndex >= views.length - 1}
+          >
+            <Icon name="chevron-right" size={24} />
+          </button>
+
+          <div className="pdf-progress">
+            <span style={{ width: `${numPages ? Math.max(0.5, (page / numPages) * 100) : 0}%` }} />
+          </div>
+          <div className="pdf-status">
+            <span>{meta.fileName}</span>
+            <span>
+              第 {pageCountLabel} / {numPages || '—'} 页 · {pct(numPages ? page / numPages : 0)}
+            </span>
+          </div>
+
+          {loading && (
+            <div className="loading">
+              <span className="spinner" />
+              <p>{loading}</p>
+            </div>
+          )}
+
+          {panel === 'outline' && (
+            <aside className="panel right pdf-panel" onClick={(e) => e.stopPropagation()}>
+              <div className="panel-head">
+                <h2>目录与书签</h2>
+                <button className="icon-btn" onClick={() => setPanel(null)} aria-label="关闭目录">
+                  <Icon name="close" size={18} />
+                </button>
+              </div>
+              <div className="tabs">
+                <button className={outlineTab === 'toc' ? 'on' : ''} onClick={() => setOutlineTab('toc')}>
+                  目录 <span>{outline.length}</span>
+                </button>
+                <button className={outlineTab === 'marks' ? 'on' : ''} onClick={() => setOutlineTab('marks')}>
+                  书签 <span>{bookmarks.length}</span>
+                </button>
+              </div>
+              <div className="panel-body">
+                {outlineTab === 'toc' ? (
+                  outline.length ? (
+                    <ul className="toc-list">
+                      {outline.map((item, i) => (
+                        <li key={`${item.page}-${i}`} style={{ paddingLeft: 10 + item.depth * 14 }}>
+                          <button
+                            className={item.page === page ? 'active' : ''}
+                            onClick={() => {
+                              setPanel(null)
+                              goToPage(item.page)
+                            }}
+                          >
+                            {item.title}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="panel-empty">这个 PDF 没有内嵌目录。</p>
+                  )
+                ) : bookmarks.length ? (
+                  <ul className="note-list">
+                    {bookmarks.map((b) => (
+                      <li key={b.id}>
+                        <button
+                          className="note-main"
+                          onClick={() => {
+                            setPanel(null)
+                            goToPage(b.page)
+                          }}
+                        >
+                          <span className="note-title">
+                            <Icon name="bookmark" size={14} filled /> {b.label}
+                          </span>
+                          <span className="note-sub">
+                            第 {b.page} 页 · {relTime(b.createdAt)}
+                          </span>
+                        </button>
+                        <button
+                          className="icon-btn tiny note-del"
+                          onClick={() => removeBookmark(b.id)}
+                          aria-label="删除书签"
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="panel-empty">还没有书签。阅读时点顶部的书签按钮，或按 B 键标记当前页。</p>
+                )}
+              </div>
+            </aside>
+          )}
+
+          {panel === 'search' && (
+            <aside className="panel right pdf-panel" onClick={(e) => e.stopPropagation()}>
+              <div className="panel-head">
+                <h2>全文搜索</h2>
+                <button className="icon-btn" onClick={() => setPanel(null)} aria-label="关闭搜索">
+                  <Icon name="close" size={18} />
+                </button>
+              </div>
+              <div className="search-input">
+                <Icon name="search" size={17} />
+                <input
+                  autoFocus
+                  value={searchInput}
+                  placeholder="输入关键词，搜索整份 PDF"
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void runSearch(searchInput)
+                  }}
+                />
+                {searchInput && (
+                  <button className="icon-btn tiny" onClick={() => setSearchInput('')} aria-label="清空">
+                    <Icon name="close" size={14} />
+                  </button>
+                )}
+              </div>
+              <div className="search-status">
+                {searching ? (
+                  <>
+                    <span className="spinner small" />
+                    正在检索 {searchProgress}%
+                  </>
+                ) : searchQuery && !searchHits.length ? (
+                  <span>没有找到「{searchQuery}」</span>
+                ) : searchHits.length ? (
+                  <span>{searchHits.length} 页命中</span>
+                ) : (
+                  <span className="muted">搜索范围：PDF 文字层</span>
+                )}
+              </div>
+              <div className="panel-body">
+                <ul className="search-results">
+                  {searchHits.map((hit) => (
+                    <li key={hit.page}>
+                      <button onClick={() => jumpToHit(hit)}>
+                        <span className="result-chapter">
+                          第 {hit.page} 页 · {hit.count} 处
+                        </span>
+                        <span className="result-excerpt">{hit.snippet}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </aside>
+          )}
+
+          {panel === 'notes' && (
+            <aside className="panel right pdf-panel" onClick={(e) => e.stopPropagation()}>
+              <div className="panel-head">
+                <h2>高亮</h2>
+                <button className="icon-btn" onClick={() => setPanel(null)} aria-label="关闭">
+                  <Icon name="close" size={18} />
+                </button>
+              </div>
+              <div className="panel-body">
+                {highlights.length ? (
+                  <ul className="note-list">
+                    {highlights.map((h) => (
+                      <li key={h.id}>
+                        <button
+                          className="note-main"
+                          onClick={() => {
+                            setPanel(null)
+                            goToPage(h.page)
+                          }}
+                        >
+                          <span className="note-title hl" style={{ borderColor: h.color }}>
+                            <i style={{ background: h.color }} />
+                            {h.text.slice(0, 90)}
+                            {h.text.length > 90 ? '…' : ''}
+                          </span>
+                          <span className="note-sub">
+                            第 {h.page} 页 · {relTime(h.createdAt)}
+                          </span>
+                        </button>
+                        <button
+                          className="icon-btn tiny note-del"
+                          onClick={() => removeHighlight(h.id)}
+                          aria-label="删除高亮"
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="panel-empty">选中正文文字后，用浮出的荧光笔标记重点。</p>
+                )}
+              </div>
+            </aside>
+          )}
+
+          {selection && (
+            <SelectionToolbar
+              selection={{
+                x: selection.clientRect.x,
+                y: selection.clientRect.y,
+                width: selection.clientRect.width,
+                height: selection.clientRect.height,
+                text: selection.text,
+              }}
+              colors={HIGHLIGHT_COLORS}
+              onHighlight={addHighlight}
+              onCopy={copySelection}
+              onDismiss={() => setSelection(null)}
+            />
+          )}
+
+          {inkActive && (
+            <InkToolbar
+              tool={inkTool}
+              color={inkColor}
+              width={inkWidth}
+              count={inkCount}
+              onTool={setInkTool}
+              onColor={setInkColor}
+              onWidth={setInkWidth}
+              onUndo={() => commitInk(page, (ink[page] ?? []).slice(0, -1))}
+              onClear={() => {
+                commitInk(page, [])
+                setToast('已清除本页墨迹')
+              }}
+              onDone={() => setInkActive(false)}
+            />
+          )}
+
+          {ttsActive && (
+            <ReadAloudBar
+              paused={ttsPaused}
+              rate={ttsRate}
+              voiceURI={ttsVoice}
+              voices={ttsVoices}
+              currentText={ttsText}
+              onPause={pauseTts}
+              onResume={resumeTts}
+              onStop={stopTts}
+              onRate={changeTtsRate}
+              onVoice={changeTtsVoice}
+            />
+          )}
+
+          {toast && <div className="toast">{toast}</div>}
+        </>
+      )}
+    </div>
+  )
+}

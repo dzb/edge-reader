@@ -1,0 +1,137 @@
+export type ThemeName = 'light' | 'sepia' | 'dark'
+
+export type BookKind = 'epub' | 'pdf'
+
+export interface ReaderSettings {
+  theme: ThemeName
+  fontSize: number
+  lineHeight: number
+  font: 'serif' | 'sans' | 'kai'
+  measure: 'narrow' | 'medium' | 'wide'
+  spread: 'auto' | 'single'
+  indent: boolean
+  justify: boolean
+}
+
+export const DEFAULT_SETTINGS: ReaderSettings = {
+  theme: 'light',
+  fontSize: 19,
+  lineHeight: 1.8,
+  font: 'serif',
+  measure: 'medium',
+  spread: 'auto',
+  indent: true,
+  justify: true,
+}
+
+export interface BookMeta {
+  id: string
+  title: string
+  author: string
+  cover?: string
+  fileName: string
+  size: number
+  addedAt: number
+  lastOpenedAt?: number
+  progress?: number
+  location?: string
+  kind?: BookKind
+  pageCount?: number
+}
+
+export interface Bookmark {
+  id: string
+  cfi: string
+  label: string
+  chapter: string
+  percent: number
+  createdAt: number
+}
+
+export interface Highlight {
+  id: string
+  cfi: string
+  text: string
+  color: string
+  createdAt: number
+}
+
+export interface InkStroke {
+  id: string
+  tool: 'pen' | 'marker'
+  color: string
+  width: number
+  /** flat normalized points: [x0, y0, x1, y1, ...] in 0..1 of the page box */
+  points: number[]
+}
+
+export interface PdfRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface PdfHighlight {
+  id: string
+  page: number
+  rects: PdfRect[]
+  color: string
+  text: string
+  createdAt: number
+}
+
+export interface PdfBookmark {
+  id: string
+  page: number
+  label: string
+  createdAt: number
+}
+
+export interface PdfState {
+  page?: number
+  scale?: number
+  rotation?: number
+  fit?: 'width' | 'page' | 'custom'
+  spread?: 'single' | 'double'
+  mode?: 'paged' | 'continuous'
+  ink: Record<number, InkStroke[]>
+  highlights: PdfHighlight[]
+  bookmarks?: PdfBookmark[]
+}
+
+export interface BookState {
+  location?: string
+  progress?: number
+  bookmarks: Bookmark[]
+  highlights: Highlight[]
+  ink: Record<string, InkStroke[]>
+  settings: Partial<ReaderSettings>
+  pdf?: PdfState
+}
+
+export const EMPTY_BOOK_STATE: BookState = {
+  bookmarks: [],
+  highlights: [],
+  ink: {},
+  settings: {},
+}
+
+export interface TocEntry {
+  id: string
+  href: string
+  label: string
+  depth: number
+  subitems?: TocEntry[]
+}
+
+export interface LocatedChapter {
+  chapter: string
+  page: number
+  total: number
+  percent: number
+  href: string
+  cfi?: string
+  atStart: boolean
+  atEnd: boolean
+}

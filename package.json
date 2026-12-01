@@ -1,0 +1,31 @@
+{
+  "name": "edge-reader",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A faithful recreation of the Classic Microsoft Edge (EdgeHTML) EPUB reading experience.",
+  "scripts": {
+    "dev": "vite --port 5183 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "start": "node server.cjs",
+    "preview": "vite preview --port 5183 --strictPort",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "epubjs": "^0.3.93",
+    "idb-keyval": "^6.3.0",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@puppeteer/browsers": "^3.3.0",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "puppeteer-core": "^25.19.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

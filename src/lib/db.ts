@@ -1,0 +1,39 @@
+import { createStore, get, set, del } from 'idb-keyval'
+import type { BookMeta, BookState } from '../types'
+
+const store = createStore('edge-reader', 'kv')
+
+export async function loadLibrary(): Promise<BookMeta[]> {
+  return ((await get('library', store)) as BookMeta[] | undefined) ?? []
+}
+
+export async function saveLibrary(books: BookMeta[]): Promise<void> {
+  await set('library', books, store)
+}
+
+export async function getBookFile(id: string): Promise<ArrayBuffer | undefined> {
+  return get(`file:${id}`, store)
+}
+
+export async function putBookFile(id: string, data: ArrayBuffer): Promise<void> {
+  await set(`file:${id}`, data, store)
+}
+
+export async function getBookState(id: string): Promise<BookState | undefined> {
+  return get(`state:${id}`, store)
+}
+
+export async function saveBookState(id: string, state: BookState): Promise<void> {
+  await set(`state:${id}`, state, store)
+}
+
+export async function deleteBook(id: string): Promise<void> {
+  await del(`file:${id}`, store)
+  await del(`state:${id}`, store)
+}
+
+export async function estimateUsage(): Promise<{ used: number; quota: number }> {
+  if (!navigator.storage?.estimate) return { used: 0, quota: 0 }
+  const e = await navigator.storage.estimate()
+  return { used: e.usage ?? 0, quota: e.quota ?? 0 }
+}
