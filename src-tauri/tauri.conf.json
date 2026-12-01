@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Edge Reader",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.edgereader.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -10,19 +10,7 @@
     "beforeBuildCommand": "pnpm build"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Edge Reader",
-        "width": 1360,
-        "height": 900,
-        "minWidth": 900,
-        "minHeight": 620,
-        "resizable": true,
-        "fullscreen": false,
-        "center": true,
-        "dragDropEnabled": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

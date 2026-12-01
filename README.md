@@ -110,7 +110,7 @@ pnpm tauri build
 | 文件 | 说明 |
 | --- | --- |
 | `Edge Reader.exe` | 绿色版，双击直接运行，无需安装 |
-| `Edge Reader_0.1.0_x64-setup.exe` | NSIS 安装包（当前用户安装，开始菜单创建快捷方式） |
+| `Edge Reader_0.1.1_x64-setup.exe` | NSIS 安装包（当前用户安装，开始菜单创建快捷方式） |
 
 依赖 **WebView2 Runtime**：Windows 11 自带；Windows 10 1809+ 如果没有，安装包会自动下载安装。
 
@@ -154,6 +154,9 @@ pnpm tauri build --target universal-apple-darwin
 macOS 的 IndexedDB 由 WKWebView 管理，通常位于 `~/Library/WebKit/com.edgereader.desktop`，与浏览器版是两套独立的书架。若从网络下载未签名的 `.app`，首次启动请右键应用选择「打开」，或在「系统设置 → 隐私与安全性」中允许。
 
 > 当前配置使用 ad-hoc 签名（`signingIdentity: "-"`），适合本机开发与自用。若要公开分发，需要换成 Apple Developer ID 证书并完成 notarization。
+
+
+启动失败排查：WebView2 需要一个可写的 profile 目录。程序会依次尝试 `%LOCALAPPDATA%`、`%APPDATA%`、exe 旁的 `data/`、临时目录，取第一个可写的；如果双击后没有窗口，查看 exe 同目录的 `startup.log`（记录了选中的目录或窗口创建错误）。
 
 ## 快捷键
 
