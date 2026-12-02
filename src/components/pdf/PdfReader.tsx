@@ -59,11 +59,9 @@ function normalizePdfState(raw: unknown): PdfState {
           !!bookmark && typeof bookmark === 'object' && typeof bookmark.id === 'string' && Number.isInteger(bookmark.page),
       )
     : []
-  const rotation = [0, 90, 180, 270].includes(Number(source.rotation)) ? Number(source.rotation) : 0
   return {
     page: Number.isInteger(source.page) && (source.page ?? 0) > 0 ? source.page : undefined,
     scale: isNumber(source.scale) ? clamp(source.scale, 0.2, 5) : undefined,
-    rotation,
     fit: source.fit === 'width' || source.fit === 'page' || source.fit === 'custom' ? source.fit : 'page',
     spread: source.spread === 'single' ? 'single' : 'double',
     mode: source.mode === 'continuous' ? 'continuous' : 'paged',
@@ -114,7 +112,6 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const [spread, setSpread] = useState<'single' | 'double'>('double')
   const [fit, setFit] = useState<'width' | 'page' | 'custom'>('page')
   const [scale, setScale] = useState(1)
-  const [rotation, setRotation] = useState(0)
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 })
   const [sliding, setSliding] = useState(false)
   const [mode, setMode] = useState<'paged' | 'continuous'>('paged')
@@ -148,16 +145,8 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
 
   const numPages = doc?.numPages ?? 0
   const palette = PALETTES.light
-  const rotated = rotation % 180 !== 0
 
-  const displaySize = useCallback(
-    (index: number) => {
-      const s = sizes[index]
-      if (!s) return { w: 0, h: 0 }
-      return rotated ? { w: s.h, h: s.w } : { w: s.w, h: s.h }
-    },
-    [sizes, rotated],
-  )
+  const displaySize = useCallback((index: number) => sizes[index] ?? { w: 0, h: 0 }, [sizes])
 
   // A two-page spread must remain at the same readable scale as a single page,
   // instead of being squeezed to half-width. If the stage cannot hold two full
@@ -252,7 +241,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
 
   useEffect(() => {
     if (!doc) return
-    const state: PdfState = { page, scale, rotation, fit, spread, mode, ink, highlights, bookmarks }
+    const state: PdfState = { page, scale, fit, spread, mode, ink, highlights, bookmarks }
     const progress = numPages ? page / numPages : 0
     lastPdfStateRef.current = { state, progress }
     persist(state, progress)
@@ -261,7 +250,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
       location: String(page),
       lastOpenedAt: Date.now(),
     })
-  }, [doc, page, scale, rotation, fit, spread, mode, ink, highlights, bookmarks, numPages, persist])
+  }, [doc, page, scale, fit, spread, mode, ink, highlights, bookmarks, numPages, persist])
 
   useEffect(() => {
     const flush = () => {
@@ -299,7 +288,6 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         setInk(pdfState.ink)
         setHighlights(pdfState.highlights)
         setBookmarks(pdfState.bookmarks ?? [])
-        if (pdfState.rotation) setRotation(pdfState.rotation)
         if (pdfState.fit) setFit(pdfState.fit)
         if (pdfState.scale) setScale(pdfState.scale)
         if (pdfState.spread) setSpread(pdfState.spread)
@@ -315,14 +303,24 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         setDoc(d)
         setLoading(`正在解析 PDF（共 ${d.numPages} 页）…`)
 
-        const next: { w: number; h: number }[] = []
-        for (let i = 1; i <= d.numPages; i++) {
-          const p = await d.getPage(i)
-          const vp = p.getViewport({ scale: 1, rotation: 0 })
-          next.push({ w: vp.width, h: vp.height })
+        // Measure pages in small batches instead of one worker round-trip per
+        // page; a 600-page book would otherwise keep the overlay up for seconds.
+        const sizes: { w: number; h: number }[] = new Array(d.numPages)
+        const batchSize = 8
+        for (let start = 1; start <= d.numPages; start += batchSize) {
+          if (disposed) return
+          const end = Math.min(d.numPages, start + batchSize - 1)
+          const batch = await Promise.all(
+            Array.from({ length: end - start + 1 }, (_, offset) => d.getPage(start + offset)),
+          )
+          batch.forEach((pdfPage, offset) => {
+            const viewport = pdfPage.getViewport({ scale: 1 })
+            sizes[start - 1 + offset] = { w: viewport.width, h: viewport.height }
+          })
+          setLoading(`正在解析 PDF（${end}/${d.numPages}）…`)
         }
         if (disposed) return
-        setSizes(next)
+        setSizes(sizes)
         setPage(clamp(Number(stored.location) || pdfState.page || 1, 1, d.numPages))
         setPageInput(String(clamp(Number(stored.location) || pdfState.page || 1, 1, d.numPages)))
 
@@ -401,7 +399,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     const fitPage = Math.min(fitWidth, (stageSize.h - STAGE_PAD * 2 - 36) / base.h)
     const next = clamp(fit === 'width' ? fitWidth : fitPage, 0.2, 5)
     setScale(next)
-  }, [sizes, fit, stageSize, rotation, effectiveSpread, numPages, mode, displaySize])
+  }, [sizes, fit, stageSize, effectiveSpread, numPages, mode, displaySize])
 
   // Keep the current page inside the (possibly re-paired) view after a mode change.
   useEffect(() => {
@@ -539,12 +537,6 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     setSelection(null)
     window.getSelection()?.removeAllRanges()
     setScale((s) => clamp(Number((s * (delta > 0 ? 1.15 : 1 / 1.15)).toFixed(3)), 0.2, 5))
-  }
-
-  function rotate() {
-    setSelection(null)
-    window.getSelection()?.removeAllRanges()
-    setRotation((r) => (r + 90) % 360)
   }
 
   // ------------------------------------------------------------- shortcuts
@@ -987,7 +979,6 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
             width={size.w * scale}
             height={size.h * scale}
             scale={scale}
-            rotation={rotation}
             visible={visible}
             inkActive={inkActive}
             inkTool={inkTool}
@@ -1091,9 +1082,6 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
                 aria-label="适合页面"
               >
                 <Icon name="fit-page" size={18} />
-              </button>
-              <button className="icon-btn" onClick={rotate} title="旋转 90°" aria-label="旋转">
-                <Icon name="rotate" size={18} />
               </button>
               <span className="pdf-sep" />
               <button

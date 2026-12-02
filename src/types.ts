@@ -91,7 +91,6 @@ export interface PdfBookmark {
 export interface PdfState {
   page?: number
   scale?: number
-  rotation?: number
   fit?: 'width' | 'page' | 'custom'
   spread?: 'single' | 'double'
   mode?: 'paged' | 'continuous'

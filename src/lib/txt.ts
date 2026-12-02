@@ -12,7 +12,7 @@ interface TxtChapter {
   content: string
 }
 
-interface TxtImport {
+export interface TxtImport {
   meta: BookMeta
   data: ArrayBuffer
 }
@@ -377,11 +377,18 @@ ${paragraphs || '<p></p>'}
 </html>`
 }
 
-export async function readTxtBook(data: ArrayBuffer, fileName: string): Promise<TxtImport> {
+export async function readTxtBook(
+  data: ArrayBuffer,
+  fileName: string,
+  onProgress?: (percent: number, label: string) => void,
+): Promise<TxtImport> {
+  onProgress?.(0.02, '解码文本…')
   const text = decodeBytes(data).replace(/^\uFEFF/, '')
   if (!text.trim()) throw new Error('文件是空的')
+  onProgress?.(0.22, '识别章节…')
   const { title, author } = extractMeta(text, fileName)
   const chapters = extractChapters(text)
+  onProgress?.(0.42, '打包 EPUB…')
   const id = uid()
   const zip = new JSZip()
   const bookTitle = escapeXml(title)
@@ -435,12 +442,16 @@ export async function readTxtBook(data: ArrayBuffer, fileName: string): Promise<
 </package>`,
   )
 
-  const epub = await zip.generateAsync({
-    type: 'arraybuffer',
-    mimeType: 'application/epub+zip',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 },
-  })
+  const epub = await zip.generateAsync(
+    {
+      type: 'arraybuffer',
+      mimeType: 'application/epub+zip',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    },
+    (metadata) => onProgress?.(0.42 + (metadata.percent / 100) * 0.56, '打包 EPUB…'),
+  )
+  onProgress?.(1, '完成')
 
   return {
     meta: {

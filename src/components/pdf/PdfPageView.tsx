@@ -18,7 +18,6 @@ interface Props {
   width: number
   height: number
   scale: number
-  rotation: number
   visible: boolean
   inkActive: boolean
   inkTool: InkTool
@@ -35,12 +34,32 @@ interface Props {
 
 function markSpans(container: HTMLElement, needle: string, className: string) {
   container.querySelectorAll(`.${className}`).forEach((el) => el.classList.remove(className))
-  const q = needle.trim().normalize('NFKC').toLowerCase()
-  if (q.length < 2) return
+  // Match across text runs: pdf.js splits a line into many short spans, so a
+  // per-span `includes()` misses words that straddle two runs and any phrase
+  // containing a space. Whitespace is ignored on both sides so wrapped lines
+  // still match; NFKC folds CJK compatibility characters.
+  const query = needle.normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+  if (!query) return
+  const owners: { span: Element; start: number; end: number }[] = []
+  let combined = ''
   container.querySelectorAll('span').forEach((span) => {
-    const text = (span.textContent || '').normalize('NFKC').toLowerCase()
-    if (text.includes(q)) span.classList.add(className)
+    const text = (span.textContent || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+    if (!text) return
+    const start = combined.length
+    combined += text
+    owners.push({ span, start, end: combined.length })
   })
+  if (!combined) return
+  let from = 0
+  while (from < combined.length) {
+    const at = combined.indexOf(query, from)
+    if (at < 0) break
+    const end = at + query.length
+    for (const owner of owners) {
+      if (owner.start < end && owner.end > at) owner.span.classList.add(className)
+    }
+    from = end
+  }
 }
 
 export default function PdfPageView({
@@ -49,7 +68,6 @@ export default function PdfPageView({
   width,
   height,
   scale,
-  rotation,
   visible,
   inkActive,
   inkTool,
@@ -71,7 +89,7 @@ export default function PdfPageView({
   const textLayerRef = useRef<any>(null)
   const [ready, setReady] = useState(0)
 
-  const key = `${scale}|${rotation}`
+  const key = `${scale}`
 
   useEffect(() => {
     if (!visible) return
@@ -80,7 +98,7 @@ export default function PdfPageView({
       try {
         const page = await pdf.getPage(pageNumber)
         if (cancelled) return
-      const viewport = page.getViewport({ scale, rotation })
+      const viewport = page.getViewport({ scale })
       // A 5× zoom on a large page at DPR 2 can ask for hundreds of megapixels,
       // which silently blanks the canvas or kills the renderer. Cap the backing
       // store and let the browser scale the bitmap instead.
@@ -88,7 +106,7 @@ export default function PdfPageView({
       const baseDpr = Math.min(2, window.devicePixelRatio || 1)
       const wanted = viewport.width * viewport.height * baseDpr * baseDpr
       const ratio = wanted > MAX_CANVAS_PIXELS ? Math.max(0.25, Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height))) : baseDpr
-      const renderViewport = ratio !== 1 ? page.getViewport({ scale: scale * ratio, rotation }) : viewport
+      const renderViewport = ratio !== 1 ? page.getViewport({ scale: scale * ratio }) : viewport
       const canvas = canvasRef.current
       const textEl = textRef.current
       if (!canvas || !textEl) return
@@ -166,7 +184,7 @@ export default function PdfPageView({
       }
       renderTask.current = null
     }
-  }, [pdf, pageNumber, scale, rotation, visible, key])
+  }, [pdf, pageNumber, scale, visible, key])
 
   useEffect(() => {
     const el = textRef.current

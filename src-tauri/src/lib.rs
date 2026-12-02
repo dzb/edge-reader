@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const MAX_DROPPED_FILE_SIZE: u64 = 512 * 1024 * 1024;
 
@@ -208,6 +208,15 @@ fn build_window(app: &mut tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
+    .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+      // Double-clicking the icon again should focus the existing window
+      // instead of opening a second one over the same profile.
+      if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+      }
+    }))
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(

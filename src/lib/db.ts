@@ -1,4 +1,4 @@
-import { createStore, get, set, del } from 'idb-keyval'
+import { createStore, delMany, get, set } from 'idb-keyval'
 import type { BookMeta, BookState } from '../types'
 
 const store = createStore('edge-reader', 'kv')
@@ -29,8 +29,8 @@ export async function saveBookState(id: string, state: BookState): Promise<void>
 }
 
 export async function deleteBook(id: string): Promise<void> {
-  await del(`file:${id}`, store)
-  await del(`state:${id}`, store)
+  // One transaction so a crash cannot leave a file without its state (or vice versa).
+  await delMany([`file:${id}`, `state:${id}`], store)
 }
 
 export async function estimateUsage(): Promise<{ used: number; quota: number }> {

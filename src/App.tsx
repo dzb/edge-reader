@@ -7,7 +7,7 @@ import { Icon } from './components/Icon'
 import { deleteBook as dbDeleteBook, loadLibrary, putBookFile, saveLibrary } from './lib/db'
 import { readEpubMeta } from './lib/epubMeta'
 import { readPdfMeta } from './lib/pdf'
-import { readTxtBook } from './lib/txt'
+import type { TxtImport } from './lib/txt'
 import { baseName, isSupportedBookFile, isTauriHost, listenNativeDrop, readDroppedFile } from './lib/nativeDrop'
 import type { BookMeta } from './types'
 
@@ -19,6 +19,37 @@ interface ImportFile {
 
 const MAX_IMPORT_BYTES = 256 * 1024 * 1024
 const MAX_TXT_BYTES = 32 * 1024 * 1024
+
+/** Decode, split and zip TXT off the UI thread. */
+function importTxtInWorker(
+  buffer: ArrayBuffer,
+  name: string,
+  onProgress: (percent: number, label: string) => void,
+): Promise<TxtImport> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./workers/txt.worker.ts', import.meta.url), { type: 'module' })
+    const finish = () => worker.terminate()
+    worker.onmessage = (event: MessageEvent) => {
+      const message = event.data as
+        | { type: 'progress'; percent: number; label: string }
+        | { type: 'done'; meta: TxtImport['meta']; data: ArrayBuffer }
+        | { type: 'error'; message: string }
+      if (message.type === 'progress') onProgress(message.percent, message.label)
+      else if (message.type === 'done') {
+        finish()
+        resolve({ meta: message.meta, data: message.data })
+      } else {
+        finish()
+        reject(new Error(message.message))
+      }
+    }
+    worker.onerror = (event) => {
+      finish()
+      reject(new Error(event.message || 'TXT 解析失败'))
+    }
+    worker.postMessage({ data: buffer, name }, [buffer])
+  })
+}
 
 export default function App() {
   const [books, setBooks] = useState<BookMeta[]>([])
@@ -82,7 +113,9 @@ export default function App() {
           let meta: BookMeta
           let stored: ArrayBuffer = buffer
           if (/\.txt$/i.test(file.name)) {
-            const txt = await readTxtBook(buffer, file.name)
+            const txt = await importTxtInWorker(buffer, file.name, (percent, label) => {
+              setBusy(`${label} ${Math.round(percent * 100)}%`)
+            })
             meta = txt.meta
             stored = txt.data
           } else if (/\.pdf$/i.test(file.name)) {
@@ -166,10 +199,16 @@ export default function App() {
     if (!book || removing) return
     setRemoving(true)
     try {
-      await dbDeleteBook(book.id)
       const next = books.filter((b) => b.id !== book.id)
-      setBooks(next)
+      // Update the shelf first: an orphaned blob is recoverable, a card whose
+      // file is gone is not.
       await saveLibrary(next)
+      setBooks(next)
+      try {
+        await dbDeleteBook(book.id)
+      } catch {
+        /* orphan data is harmless and can be cleaned up later */
+      }
       setToast('已从书架移除')
       setRemoveTarget(null)
     } catch (err) {
