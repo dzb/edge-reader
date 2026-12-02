@@ -121,7 +121,7 @@ pnpm tauri build
 | 文件 | 说明 |
 | --- | --- |
 | `Edge Reader.exe` | 绿色版，双击直接运行，无需安装 |
-| `Edge Reader_0.1.1_x64-setup.exe` | NSIS 安装包（当前用户安装，开始菜单创建快捷方式） |
+| `Edge Reader_0.1.2_x64-setup.exe` | NSIS 安装包（当前用户安装，开始菜单创建快捷方式） |
 
 依赖 **WebView2 Runtime**：Windows 11 自带；Windows 10 1809+ 如果没有，安装包会自动下载安装。
 

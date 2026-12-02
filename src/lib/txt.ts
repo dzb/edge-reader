@@ -335,7 +335,7 @@ function extractMeta(text: string, fileName: string): { title: string; author: s
     .replace(/^《|》$/g, '')
     .replace(/_+/g, ' ')
     .trim()
-  const head = text.split(/\r?\n/).slice(0, 120).join('\n')
+  const head = text.slice(0, 64 * 1024).split(/\r?\n/).slice(0, 120).join('\n')
   const titleMatch = head.match(/(?:书名|作品名|标题)\s*[：:]\s*([^\r\n]{1,80})/i)
   const authorMatch =
     head.match(/(?:作者|著者)\s*[：:]\s*([^\r\n]{1,80})/i) ??
@@ -379,6 +379,7 @@ ${paragraphs || '<p></p>'}
 
 export async function readTxtBook(data: ArrayBuffer, fileName: string): Promise<TxtImport> {
   const text = decodeBytes(data).replace(/^\uFEFF/, '')
+  if (!text.trim()) throw new Error('文件是空的')
   const { title, author } = extractMeta(text, fileName)
   const chapters = extractChapters(text)
   const id = uid()

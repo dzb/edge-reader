@@ -68,6 +68,7 @@ export default function PdfPageView({
   const textRef = useRef<HTMLDivElement>(null)
   const renderedFor = useRef('')
   const renderTask = useRef<any>(null)
+  const textLayerRef = useRef<any>(null)
   const [ready, setReady] = useState(0)
 
   const key = `${scale}|${rotation}`
@@ -80,8 +81,14 @@ export default function PdfPageView({
         const page = await pdf.getPage(pageNumber)
         if (cancelled) return
       const viewport = page.getViewport({ scale, rotation })
-      const dpr = Math.min(2, window.devicePixelRatio || 1)
-      const renderViewport = dpr !== 1 ? page.getViewport({ scale: scale * dpr, rotation }) : viewport
+      // A 5× zoom on a large page at DPR 2 can ask for hundreds of megapixels,
+      // which silently blanks the canvas or kills the renderer. Cap the backing
+      // store and let the browser scale the bitmap instead.
+      const MAX_CANVAS_PIXELS = 16_000_000
+      const baseDpr = Math.min(2, window.devicePixelRatio || 1)
+      const wanted = viewport.width * viewport.height * baseDpr * baseDpr
+      const ratio = wanted > MAX_CANVAS_PIXELS ? Math.max(0.25, Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height))) : baseDpr
+      const renderViewport = ratio !== 1 ? page.getViewport({ scale: scale * ratio, rotation }) : viewport
       const canvas = canvasRef.current
       const textEl = textRef.current
       if (!canvas || !textEl) return
@@ -113,6 +120,12 @@ export default function PdfPageView({
         return
       }
       if (cancelled) return
+      try {
+        textLayerRef.current?.cancel?.()
+      } catch {
+        /* ignore */
+      }
+      textLayerRef.current = null
       textEl.innerHTML = ''
       textEl.style.setProperty('--scale-factor', String(scale))
       textEl.style.setProperty('--total-scale-factor', String(scale))
@@ -125,6 +138,7 @@ export default function PdfPageView({
           container: textEl,
           viewport,
         })
+        textLayerRef.current = layer
         await layer.render()
       } catch {
         /* text layer is optional */
@@ -139,6 +153,12 @@ export default function PdfPageView({
     void render()
     return () => {
       cancelled = true
+      try {
+        textLayerRef.current?.cancel?.()
+      } catch {
+        /* ignore */
+      }
+      textLayerRef.current = null
       try {
         renderTask.current?.cancel?.()
       } catch {

@@ -17,6 +17,61 @@ import PdfPageView, { type PdfSelection } from './PdfPageView'
 const HIGHLIGHT_COLORS = ['#f6c344', '#8fd694', '#8ec5ff', '#ff9db1']
 const PAGE_GAP = 18
 const STAGE_PAD = 28
+const EMPTY_INK: InkStroke[] = []
+
+function isNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** Persisted state can be truncated, stale or hand-edited; never trust its shape. */
+function normalizePdfState(raw: unknown): PdfState {
+  const source = (raw && typeof raw === 'object' ? raw : {}) as Partial<PdfState>
+  const ink: Record<number, InkStroke[]> = {}
+  if (source.ink && typeof source.ink === 'object') {
+    for (const [key, value] of Object.entries(source.ink)) {
+      const pageNumber = Number(key)
+      if (!Number.isInteger(pageNumber) || pageNumber < 1 || !Array.isArray(value)) continue
+      const strokes = value.filter(
+        (stroke): stroke is InkStroke =>
+          !!stroke &&
+          typeof stroke === 'object' &&
+          Array.isArray(stroke.points) &&
+          stroke.points.length >= 2 &&
+          stroke.points.every(isNumber),
+      )
+      if (strokes.length) ink[pageNumber] = strokes
+    }
+  }
+  const highlights = Array.isArray(source.highlights)
+    ? source.highlights.filter(
+        (highlight): highlight is PdfHighlight =>
+          !!highlight &&
+          typeof highlight === 'object' &&
+          Number.isInteger(highlight.page) &&
+          Array.isArray(highlight.rects) &&
+          highlight.rects.length > 0 &&
+          highlight.rects.every((rect) => !!rect && isNumber(rect.x) && isNumber(rect.y) && isNumber(rect.w) && isNumber(rect.h)),
+      )
+    : []
+  const bookmarks = Array.isArray(source.bookmarks)
+    ? source.bookmarks.filter(
+        (bookmark): bookmark is PdfBookmark =>
+          !!bookmark && typeof bookmark === 'object' && typeof bookmark.id === 'string' && Number.isInteger(bookmark.page),
+      )
+    : []
+  const rotation = [0, 90, 180, 270].includes(Number(source.rotation)) ? Number(source.rotation) : 0
+  return {
+    page: Number.isInteger(source.page) && (source.page ?? 0) > 0 ? source.page : undefined,
+    scale: isNumber(source.scale) ? clamp(source.scale, 0.2, 5) : undefined,
+    rotation,
+    fit: source.fit === 'width' || source.fit === 'page' || source.fit === 'custom' ? source.fit : 'page',
+    spread: source.spread === 'single' ? 'single' : 'double',
+    mode: source.mode === 'continuous' ? 'continuous' : 'paged',
+    ink,
+    highlights,
+    bookmarks,
+  }
+}
 
 interface Props {
   meta: BookMeta
@@ -117,7 +172,13 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const effectiveSpread = useMemo<'single' | 'double'>(() => {
     if (spread === 'single' || !currentPageSize || !stageSize.w || !stageSize.h) return 'single'
     const availableHeight = Math.max(1, stageSize.h - STAGE_PAD * 2 - 36)
-    const referenceScale = fit === 'custom' ? scale : availableHeight / currentPageSize.h
+    const perPageWidth = Math.max(1, (stageSize.w - STAGE_PAD * 2 - PAGE_GAP) / 2)
+    const referenceScale =
+      fit === 'width'
+        ? perPageWidth / Math.max(1, currentPageSize.w)
+        : fit === 'page'
+          ? availableHeight / currentPageSize.h
+          : scale
     const requiredWidth = currentPageSize.w * referenceScale * 2 + PAGE_GAP + STAGE_PAD * 2
     return stageSize.w >= requiredWidth ? 'double' : 'single'
   }, [spread, currentPageSize, stageSize, fit, scale])
@@ -234,9 +295,9 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         const file = await getBookFile(meta.id)
         if (!file) throw new Error('没有找到这个 PDF 文件')
         const stored = (await getBookState(meta.id)) ?? EMPTY_BOOK_STATE
-        const pdfState: PdfState = stored.pdf ?? { ink: {}, highlights: [] }
-        setInk(pdfState.ink ?? {})
-        setHighlights(pdfState.highlights ?? [])
+        const pdfState: PdfState = normalizePdfState(stored.pdf)
+        setInk(pdfState.ink)
+        setHighlights(pdfState.highlights)
         setBookmarks(pdfState.bookmarks ?? [])
         if (pdfState.rotation) setRotation(pdfState.rotation)
         if (pdfState.fit) setFit(pdfState.fit)
@@ -442,7 +503,9 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         const el = contRefs.current[target - 1]
         if (stage && el) {
           const top = el.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop
-          stage.scrollTo({ top: Math.max(0, top - 12), behavior: smooth ? 'smooth' : 'auto' })
+          // Very long jumps must not animate through hundreds of pages.
+          const far = Math.abs(target - page) > 2
+          stage.scrollTo({ top: Math.max(0, top - 12), behavior: smooth && !far ? 'smooth' : 'auto' })
         }
         return
       }
@@ -456,7 +519,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
       const first = views[resolved]?.pages[0]
       if (first) setPageInput(String(first))
     },
-    [views, numPages, goToView, viewIndex, mode],
+    [views, numPages, goToView, viewIndex, mode, page],
   )
 
   const stepView = useCallback(
@@ -488,7 +551,13 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+      if (e.key === 'Escape') {
+        if (panel) setPanel(null)
+        else if (inkActive) setInkActive(false)
+        else if (selection) setSelection(null)
+        return
+      }
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.tagName === 'BUTTON' || el.isContentEditable)) {
         if (e.key === 'Enter') (el as HTMLInputElement).blur()
         return
       }
@@ -687,6 +756,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     rate: 1,
     voice: '',
     voices: [] as SpeechSynthesisVoice[],
+    emptyStreak: 0,
   })
 
   useEffect(() => {
@@ -742,6 +812,24 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     }
     const sentences = text.match(/[^。！？!?；;\n]+[。！？!?；;]?/g)?.map((s) => s.trim()).filter(Boolean) ?? []
     ttsRef.current.page = pageNumber
+    if (!sentences.length) {
+      // Scanned PDFs have no text layer. Advancing automatically would flip
+      // through the whole document in a few seconds.
+      const t = ttsRef.current
+      t.queue = []
+      t.emptyStreak += 1
+      if (t.emptyStreak >= 2 || pageNumber >= numPages) {
+        stopTts()
+        setToast('这一页没有可朗读的文字')
+        return
+      }
+      goToPage(pageNumber + 1, false)
+      window.setTimeout(() => {
+        if (t.active) void speakPage(pageNumber + 1)
+      }, 350)
+      return
+    }
+    ttsRef.current.emptyStreak = 0
     ttsRef.current.queue = sentences
     ttsRef.current.index = 0
     speakAt(0)
@@ -820,24 +908,31 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     synth?.resume()
   }
 
+  function restartSpeech() {
+    const t = ttsRef.current
+    t.token++
+    try {
+      synth?.cancel()
+    } catch {
+      /* ignore */
+    }
+    const index = t.index
+    // WebKit drops an utterance queued in the same tick as cancel().
+    window.setTimeout(() => {
+      if (t.active && !t.paused) speakAt(index)
+    }, 40)
+  }
+
   function changeTtsRate(rate: number) {
     ttsRef.current.rate = rate
     setTtsRate(rate)
-    if (ttsRef.current.active && !ttsRef.current.paused) {
-      ttsRef.current.token++
-      synth?.cancel()
-      speakAt(ttsRef.current.index)
-    }
+    if (ttsRef.current.active && !ttsRef.current.paused) restartSpeech()
   }
 
   function changeTtsVoice(uri: string) {
     ttsRef.current.voice = uri
     setTtsVoice(uri)
-    if (ttsRef.current.active && !ttsRef.current.paused) {
-      ttsRef.current.token++
-      synth?.cancel()
-      speakAt(ttsRef.current.index)
-    }
+    if (ttsRef.current.active && !ttsRef.current.paused) restartSpeech()
   }
 
   // If the reader navigates while read-aloud is active, follow the new page.
@@ -898,7 +993,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
             inkTool={inkTool}
             inkColor={inkColor}
             inkWidth={inkWidth}
-            strokes={ink[pageNumber] ?? []}
+            strokes={ink[pageNumber] ?? EMPTY_INK}
             highlights={highlights.filter((h) => h.page === pageNumber)}
             searchQuery={searchQuery}
             ttsText={ttsText}
@@ -1117,7 +1212,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
                 }}
               >
                 {views.map((view, vi) => (
-                  <div className="pdf-view" key={vi} style={{ width: viewWidth || undefined }}>
+                  <div className="pdf-view" key={view.pages.join('-')} style={{ width: viewWidth || undefined }}>
                     {view.pages.map((pageNumber) =>
                       renderPageShell(pageNumber, Math.abs(vi - viewIndex) <= 1),
                     )}

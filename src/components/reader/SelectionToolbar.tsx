@@ -11,7 +11,10 @@ interface Props {
 
 export default function SelectionToolbar({ selection, colors, onHighlight, onCopy, onDismiss }: Props) {
   const width = 360
-  const left = clamp(selection.x + selection.width / 2, width / 2 + 16, Math.max(width / 2 + 16, window.innerWidth - width / 2 - 16))
+  // Coordinates are relative to .viewer-wrap, which is narrower than the window.
+  const container = document.querySelector('.viewer-wrap') as HTMLElement | null
+  const bound = Math.max(width + 32, container?.clientWidth ?? window.innerWidth)
+  const left = clamp(selection.x + selection.width / 2, width / 2 + 16, Math.max(width / 2 + 16, bound - width / 2 - 16))
   const below = selection.y < 74
   const top = below ? selection.y + selection.height + 10 : selection.y - 10
 

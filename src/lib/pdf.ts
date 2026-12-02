@@ -81,7 +81,7 @@ export async function pageText(doc: PDFDocument, pageNumber: number): Promise<st
   const page = await doc.getPage(pageNumber)
   const content = await page.getTextContent()
   return content.items
-    .map((item: any) => (typeof item.str === 'string' ? item.str : ''))
+    .map((item: any) => (typeof item.str === 'string' ? item.str + (item.hasEOL ? ' ' : '') : ''))
     .join('')
     .replace(/\s+/g, ' ')
     .trim()

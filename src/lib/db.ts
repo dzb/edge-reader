@@ -4,7 +4,8 @@ import type { BookMeta, BookState } from '../types'
 const store = createStore('edge-reader', 'kv')
 
 export async function loadLibrary(): Promise<BookMeta[]> {
-  return ((await get('library', store)) as BookMeta[] | undefined) ?? []
+  const value = (await get('library', store)) as unknown
+  return Array.isArray(value) ? (value as BookMeta[]) : []
 }
 
 export async function saveLibrary(books: BookMeta[]): Promise<void> {

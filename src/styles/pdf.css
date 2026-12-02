@@ -182,11 +182,11 @@
 .pdf-track {
   display: flex;
   align-items: flex-start;
-  will-change: transform;
 }
 
 .pdf-track.sliding {
   transition: transform 0.52s cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: transform;
 }
 
 .pdf-view {

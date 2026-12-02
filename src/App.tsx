@@ -13,8 +13,12 @@ import type { BookMeta } from './types'
 
 interface ImportFile {
   name: string
+  size?: number
   arrayBuffer: () => Promise<ArrayBuffer>
 }
+
+const MAX_IMPORT_BYTES = 256 * 1024 * 1024
+const MAX_TXT_BYTES = 32 * 1024 * 1024
 
 export default function App() {
   const [books, setBooks] = useState<BookMeta[]>([])
@@ -27,6 +31,9 @@ export default function App() {
   const [nativeDragging, setNativeDragging] = useState(false)
   const cancelRemoveRef = useRef<HTMLButtonElement>(null)
   const importLock = useRef(false)
+  const booksRef = useRef(books)
+  booksRef.current = books
+  const librarySaveTimer = useRef<number | undefined>(undefined)
   const importRef = useRef<(files: ImportFile[]) => Promise<void>>(async () => {})
 
   useEffect(() => {
@@ -57,6 +64,11 @@ export default function App() {
           continue
         }
         try {
+          const limit = /\.txt$/i.test(file.name) ? MAX_TXT_BYTES : MAX_IMPORT_BYTES
+          if (file.size && file.size > limit) {
+            setToast(`跳过 ${file.name}：文件超过 ${Math.round(limit / 1024 / 1024)} MB`)
+            continue
+          }
           setBusy(files.length > 1 ? `正在导入 ${i + 1}/${files.length}：${file.name}` : `正在导入：${file.name}`)
           const buffer = await file.arrayBuffer()
           const size = buffer.byteLength
@@ -168,13 +180,36 @@ export default function App() {
     }
   }
 
-  function updateBook(id: string, patch: Partial<BookMeta>) {
-    setBooks((prev) => {
-      const next = prev.map((b) => (b.id === id ? { ...b, ...patch } : b))
-      saveLibrary(next).catch(() => {})
-      return next
-    })
+  function scheduleLibrarySave() {
+    window.clearTimeout(librarySaveTimer.current)
+    librarySaveTimer.current = window.setTimeout(() => {
+      void saveLibrary(booksRef.current).catch(() => {})
+    }, 700)
   }
+
+  function updateBook(id: string, patch: Partial<BookMeta>) {
+    // Keep this updater pure: React may invoke it more than once.
+    setBooks((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)))
+    scheduleLibrarySave()
+  }
+
+  useEffect(() => {
+    const flush = () => {
+      if (librarySaveTimer.current) window.clearTimeout(librarySaveTimer.current)
+      librarySaveTimer.current = undefined
+      void saveLibrary(booksRef.current).catch(() => {})
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+      flush()
+    }
+  }, [])
 
   function openBook(book: BookMeta) {
     updateBook(book.id, { lastOpenedAt: Date.now() })

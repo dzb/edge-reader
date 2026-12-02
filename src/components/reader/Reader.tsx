@@ -12,11 +12,29 @@ import type {
 } from '../../types'
 import { EMPTY_BOOK_STATE, DEFAULT_SETTINGS } from '../../types'
 import { getBookFile, getBookState, saveBookState } from '../../lib/db'
-import { MEASURES, PALETTES, installContentStyles, paletteVars } from '../../lib/theme'
+import { MEASURES, PALETTES, FONT_STACKS, installContentStyles, paletteVars } from '../../lib/theme'
 import { clamp, debounce, normalizeHref, pct, uid } from '../../lib/util'
 import { shortcutLabel } from '../../lib/platform'
 import { toggleFullscreen as toggleNativeFullscreen } from '../../lib/fullscreen'
 import { animatePageScroll, fadePageContent, prefersReducedMotion } from '../../lib/pageTransition'
+
+const EMPTY_STROKES: InkStroke[] = []
+
+/** Persisted settings can come from older versions or a damaged record. */
+function normalizeSettings(raw: Partial<ReaderSettings> | undefined): ReaderSettings {
+  const merged = { ...DEFAULT_SETTINGS, ...(raw ?? {}) }
+  return {
+    ...merged,
+    theme: merged.theme in PALETTES ? merged.theme : DEFAULT_SETTINGS.theme,
+    measure: merged.measure in MEASURES ? merged.measure : DEFAULT_SETTINGS.measure,
+    font: merged.font in FONT_STACKS ? merged.font : DEFAULT_SETTINGS.font,
+    spread: merged.spread === 'single' ? 'single' : 'auto',
+    fontSize: clamp(Number(merged.fontSize) || DEFAULT_SETTINGS.fontSize, 12, 34),
+    lineHeight: clamp(Number(merged.lineHeight) || DEFAULT_SETTINGS.lineHeight, 1.2, 2.6),
+    indent: !!merged.indent,
+    justify: !!merged.justify,
+  }
+}
 
 function cleanLabel(text: string): string {
   return text.replace(/[\s\u00a0\u3000]+/g, ' ').trim()
@@ -114,6 +132,8 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   const [inkColor, setInkColor] = useState('#1b1b1b')
   const [inkWidth, setInkWidth] = useState(2.2)
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([])
+  const bookmarksRef = useRef(bookmarks)
+  bookmarksRef.current = bookmarks
   const [highlights, setHighlights] = useState<Highlight[]>([])
   const [ink, setInk] = useState<Record<string, InkStroke[]>>({})
   const [selection, setSelection] = useState<SelectionInfo | null>(null)
@@ -132,6 +152,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   const effectiveSingle =
     settings.spread === 'single' || (settings.spread === 'auto' && availableTextWidth < MIN_SPREAD_WIDTH)
   const turnRef = useRef<((dir: 1 | -1) => Promise<boolean>) | null>(null)
+  const turnQueue = useRef<TurnJob[]>([])
   const getRendition = useCallback(() => renditionRef.current, [])
 
   const tts = useReadAloud(
@@ -150,6 +171,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   ttsRef.current = tts
 
   const lastStateRef = useRef<BookState | null>(null)
+  const stateLoadedRef = useRef(false)
   const persist = useMemo(
     () => debounce((state: BookState) => saveBookState(meta.id, state).catch(() => {}), 400),
     [meta.id],
@@ -157,6 +179,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
   // Keep the delegated state in sync with the latest reader state.
   useEffect(() => {
+    // Never write before the stored state has been loaded: a failed open or a
+    // quick exit would otherwise overwrite bookmarks/highlights with blanks.
+    if (!stateLoadedRef.current) return
     const state: BookState = {
       location: loc.cfi,
       progress: loc.percent,
@@ -174,7 +199,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
   useEffect(() => {
     const flush = () => {
-      if (lastStateRef.current) persist.flush(lastStateRef.current)
+      if (stateLoadedRef.current && lastStateRef.current) persist.flush(lastStateRef.current)
     }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flush()
@@ -206,12 +231,16 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
         if (!file) throw new Error('没有找到这本书的文件，请重新导入。')
         const st = (await getBookState(meta.id)) ?? EMPTY_BOOK_STATE
         if (disposed) return
-        const s: ReaderSettings = { ...DEFAULT_SETTINGS, ...(st.settings ?? {}) }
+        const s: ReaderSettings = normalizeSettings(st.settings)
         setSettings(s)
         settingsRef.current = s
-        setBookmarks(st.bookmarks ?? [])
-        setHighlights(st.highlights ?? [])
-        setInk(st.ink ?? {})
+        const marks = Array.isArray(st.bookmarks) ? st.bookmarks : []
+        const notes = Array.isArray(st.highlights) ? st.highlights : []
+        const strokes = st.ink && typeof st.ink === 'object' ? st.ink : {}
+        setBookmarks(marks)
+        setHighlights(notes)
+        setInk(strokes)
+        stateLoadedRef.current = true
 
         const book: any = ePub(file)
         bookRef.current = book
@@ -254,7 +283,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           spread: bootSingle ? 'none' : 'auto',
           minSpreadWidth: MIN_SPREAD_WIDTH,
           gap: 96,
-          allowScriptedContent: true,
+          allowScriptedContent: false,
         })
         renditionRef.current = rendition
 
@@ -468,7 +497,13 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           applyStyles()
         })
 
-        await rendition.display(st.location || undefined)
+        try {
+          await rendition.display(st.location || undefined)
+        } catch {
+          // A stale CFI from an older layout must not make the book unopenable.
+          await rendition.display()
+          setToast('上次的阅读位置已失效，已回到开头')
+        }
         if (disposed) return
 
         // Re-apply stored highlights once the first page is on screen.
@@ -536,9 +571,17 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     }
   }, [])
 
+  const clearTurns = useCallback(() => {
+    const pending = turnQueue.current
+    turnQueue.current = []
+    pending.forEach((job) => job.resolve(false))
+  }, [])
+
   const repaginate = useCallback(() => {
     const rendition = renditionRef.current
     if (!rendition || !bootedRef.current) return
+    // A queued page turn must not fire after a reflow moved the reader.
+    clearTurns()
     const cfi = locRef.current.cfi
     try {
       rendition.manager.resize()
@@ -546,7 +589,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     } catch {
       /* ignore */
     }
-  }, [])
+  }, [clearTurns])
 
   useEffect(() => {
     if (!bootedRef.current) return
@@ -613,7 +656,6 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     rapid: boolean
     resolve: (ok: boolean) => void
   }
-  const turnQueue = useRef<TurnJob[]>([])
   const draining = useRef(false)
 
   const doTurn = useCallback(async (dir: 1 | -1, rapid: boolean): Promise<boolean> => {
@@ -747,10 +789,17 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
       const key = e.key
       const lower = key.toLowerCase()
       const primary = e.ctrlKey || e.metaKey
+      // Escape must work even while a panel input has focus.
+      if (key === 'Escape') {
+        if (panel) setPanel(null)
+        else if (inkActive) setInkActive(false)
+        else if (selection) setSelection(null)
+        return
+      }
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.tagName === 'BUTTON' || el.isContentEditable)) return
       if (primary && lower === 'f') {
         e.preventDefault()
         setPanel('search')
@@ -764,10 +813,6 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
       } else if (key === 'ArrowLeft' || key === 'PageUp' || (key === ' ' && e.shiftKey)) {
         e.preventDefault()
         void turn(-1)
-      } else if (key === 'Escape') {
-        if (panel) setPanel(null)
-        else if (inkActive) setInkActive(false)
-        else if (selection) setSelection(null)
       } else if (lower === 'f') {
         void toggleFullscreen()
       } else if (lower === 'b') {
@@ -794,26 +839,29 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
   function toggleBookmark() {
     if (!loc.cfi) return
-    if (bookmarked) {
-      setBookmarks((prev) => prev.filter((b) => b.cfi !== loc.cfi))
+    const cfi = loc.cfi
+    const exists = bookmarksRef.current.some((b) => b.cfi === cfi)
+    if (exists) {
+      setBookmarks((prev) => prev.filter((b) => b.cfi !== cfi))
       setToast('已移除书签')
-    } else {
-      const bookmark: Bookmark = {
-        id: uid(),
-        cfi: loc.cfi,
-        label: `${loc.chapter || '当前位置'} · 第 ${loc.page}/${loc.total} 页`,
-        chapter: loc.chapter,
-        percent: loc.percent,
-        createdAt: Date.now(),
-      }
-      setBookmarks((prev) => [bookmark, ...prev])
-      setToast('已添加书签')
+      return
     }
+    const bookmark: Bookmark = {
+      id: uid(),
+      cfi,
+      label: `${loc.chapter || '当前位置'} · 第 ${loc.page}/${loc.total} 页`,
+      chapter: loc.chapter,
+      percent: loc.percent,
+      createdAt: Date.now(),
+    }
+    setBookmarks((prev) => [bookmark, ...prev])
+    setToast('已添加书签')
   }
 
   function jumpTo(target?: string | null) {
     const rendition = renditionRef.current
     if (!rendition || !target) return
+    clearTurns()
     window.clearTimeout(searchTimer.current)
     searchToken.current += 1
     setSearching(false)
@@ -939,7 +987,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
   // ------------------------------------------------------------ rendering ---
   const pageKey = loc.cfi ?? ''
-  const pageStrokes = ink[pageKey] ?? []
+  const pageStrokes = useMemo(() => ink[pageKey] ?? EMPTY_STROKES, [ink, pageKey])
   const bookWidth = effectiveSingle ? Math.min(MEASURES[settings.measure], 780) : MEASURES[settings.measure]
 
   function commitStrokes(strokes: InkStroke[]) {
