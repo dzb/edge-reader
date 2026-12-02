@@ -56,6 +56,13 @@ export interface Highlight {
   createdAt: number
 }
 
+export interface InkBox {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 export interface InkStroke {
   id: string
   tool: 'pen' | 'marker'
@@ -63,6 +70,10 @@ export interface InkStroke {
   width: number
   /** flat normalized points: [x0, y0, x1, y1, ...] in 0..1 of the page box */
   points: number[]
+  /** Text CFI of the block the stroke belongs to; lets ink follow reflow. */
+  anchor?: string
+  /** The anchor block's box at draw time, normalized to the viewer area. */
+  anchorBox?: InkBox
 }
 
 export interface PdfRect {

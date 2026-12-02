@@ -136,6 +136,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   bookmarksRef.current = bookmarks
   const [highlights, setHighlights] = useState<Highlight[]>([])
   const [ink, setInk] = useState<Record<string, InkStroke[]>>({})
+  const inkRef = useRef(ink)
+  inkRef.current = ink
+  const [inkProjection, setInkProjection] = useState<Record<string, { x: number; y: number; w: number; h: number }>>({})
   const [selection, setSelection] = useState<SelectionInfo | null>(null)
   selectionRef.current = selection
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
@@ -987,14 +990,148 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
   // ------------------------------------------------------------ rendering ---
   const pageKey = loc.cfi ?? ''
-  const pageStrokes = useMemo(() => ink[pageKey] ?? EMPTY_STROKES, [ink, pageKey])
   const bookWidth = effectiveSingle ? Math.min(MEASURES[settings.measure], 780) : MEASURES[settings.measure]
+
+  /** Find the text block under a normalized viewer point and its CFI. */
+  const locateAnchor = useCallback((x: number, y: number): { anchor: string; anchorBox: { x: number; y: number; w: number; h: number } } | null => {
+    const rendition = renditionRef.current
+    const wrap = viewerRef.current?.parentElement as HTMLElement | null
+    if (!rendition || !wrap) return null
+    const wrapRect = wrap.getBoundingClientRect()
+    if (!wrapRect.width || !wrapRect.height) return null
+    const pageX = wrapRect.left + x * wrapRect.width
+    const pageY = wrapRect.top + y * wrapRect.height
+    for (const contents of rendition.getContents() as any[]) {
+      const doc = contents.document as Document | undefined
+      const frame = contents.window?.frameElement as HTMLElement | null
+      if (!doc || !frame) continue
+      const frameRect = frame.getBoundingClientRect()
+      if (pageX < frameRect.left || pageX > frameRect.right || pageY < frameRect.top || pageY > frameRect.bottom) continue
+      // caretRangeFromPoint picks the paragraph under the pen even when the
+      // point is in padding/whitespace; elementFromPoint can return the wide
+      // chapter wrapper, whose box would ruin the normalized coordinates.
+      let block: Element | null = null
+      try {
+        const caret = (doc as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null }).caretRangeFromPoint?.(
+          pageX - frameRect.left,
+          pageY - frameRect.top,
+        )
+        const node = caret?.startContainer
+        const element = node && node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element | null)
+        block = (element?.closest('p, li, blockquote, pre, td, h1, h2, h3, h4, h5, h6') as Element | null) ?? null
+      } catch {
+        block = null
+      }
+      if (!block) {
+        const element = doc.elementFromPoint(pageX - frameRect.left, pageY - frameRect.top)
+        block = (element?.closest('p, li, blockquote, pre, td, h1, h2, h3, h4, h5, h6') as Element | null) ?? null
+      }
+      if (!block) continue
+      let anchor = ''
+      try {
+        anchor = contents.cfiFromNode(block)
+      } catch {
+        anchor = ''
+      }
+      if (!anchor) continue
+      const range = doc.createRange()
+      range.selectNodeContents(block)
+      const rect = range.getBoundingClientRect()
+      if (!rect.width || !rect.height || rect.width > wrapRect.width * 1.6) continue
+      return {
+        anchor,
+        anchorBox: {
+          x: (frameRect.left + rect.left - wrapRect.left) / wrapRect.width,
+          y: (frameRect.top + rect.top - wrapRect.top) / wrapRect.height,
+          w: rect.width / wrapRect.width,
+          h: rect.height / wrapRect.height,
+        },
+      }
+    }
+    return null
+  }, [])
+
+  const projectAnchors = useCallback(async () => {
+    const book = bookRef.current
+    const rendition = renditionRef.current
+    const wrap = viewerRef.current?.parentElement as HTMLElement | null
+    if (!book || !rendition || !wrap) return
+    const anchors = Array.from(
+      new Set(
+        Object.values(inkRef.current)
+          .flat()
+          .map((stroke) => stroke.anchor)
+          .filter((value): value is string => !!value),
+      ),
+    )
+    if (!anchors.length) {
+      setInkProjection({})
+      return
+    }
+    const wrapRect = wrap.getBoundingClientRect()
+    const contentsList = rendition.getContents() as any[]
+    const next: Record<string, { x: number; y: number; w: number; h: number }> = {}
+    for (const anchor of anchors) {
+      try {
+        const range = await book.getRange(anchor)
+        const doc = range.startContainer.ownerDocument
+        const content = contentsList.find((item) => item.document === doc)
+        const frame = content?.window?.frameElement as HTMLElement | null
+        if (!frame) continue
+        const frameRect = frame.getBoundingClientRect()
+        const rect = range.getBoundingClientRect()
+        if (!rect.width || !rect.height) continue
+        next[anchor] = {
+          x: (frameRect.left + rect.left - wrapRect.left) / wrapRect.width,
+          y: (frameRect.top + rect.top - wrapRect.top) / wrapRect.height,
+          w: rect.width / wrapRect.width,
+          h: rect.height / wrapRect.height,
+        }
+      } catch {
+        /* section not loaded yet */
+      }
+    }
+    setInkProjection(next)
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void projectAnchors(), 220)
+    return () => window.clearTimeout(timer)
+  }, [loc.cfi, settings.fontSize, settings.lineHeight, settings.font, settings.measure, settings.spread, viewportWidth, ink, projectAnchors])
+
+  const pageStrokes = useMemo(() => {
+    const out: InkStroke[] = []
+    for (const [key, strokes] of Object.entries(ink)) {
+      for (const stroke of strokes) {
+        if (!stroke.anchor || !stroke.anchorBox) {
+          // Strokes drawn before 0.1.4 have no anchor and stay page-keyed.
+          if (key === pageKey) out.push(stroke)
+          continue
+        }
+        const box = inkProjection[stroke.anchor] ?? stroke.anchorBox
+        const old = stroke.anchorBox
+        if (!box || !old.w || !old.h) continue
+        const points = stroke.points.map((value, index) =>
+          index % 2 === 0
+            ? box.x + ((value - old.x) / old.w) * box.w
+            : box.y + ((value - old.y) / old.h) * box.h,
+        )
+        out.push({ ...stroke, points })
+      }
+    }
+    return out.length ? out : EMPTY_STROKES
+  }, [ink, pageKey, inkProjection])
 
   function commitStrokes(strokes: InkStroke[]) {
     if (!pageKey) return
+    const prepared = strokes.map((stroke) => {
+      if (stroke.anchor || stroke.points.length < 2) return stroke
+      const located = locateAnchor(stroke.points[0], stroke.points[1])
+      return located ? { ...stroke, ...located } : stroke
+    })
     setInk((prev) => {
       const next = { ...prev }
-      if (strokes.length) next[pageKey] = strokes
+      if (prepared.length) next[pageKey] = prepared
       else delete next[pageKey]
       return next
     })

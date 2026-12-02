@@ -2,7 +2,7 @@
 
 复刻 Classic Microsoft Edge（EdgeHTML 时代，2015–2020）内置 **EPUB / PDF / TXT 阅读体验** 的桌面阅读器。
 
-目前已支持 **EPUB**（双页书卷、翻页动效、排版主题、书签/高亮/墨迹、朗读、搜索、书架）、**PDF**（单页 / 双页 / 连续三种视图、缩放、墨迹与文字高亮、朗读、全文搜索、内嵌目录）以及 **TXT**（编码识别、章节提取、自动分段排版，并复用完整的 EPUB 阅读体验）。
+目前已支持 **EPUB**（连续纸面、自适应双栏、翻页动效、排版主题、书签/高亮/墨迹、朗读、搜索、书架）、**PDF**（单页 / 双页 / 连续三种视图、缩放、墨迹与文字高亮、朗读、全文搜索、内嵌目录）以及 **TXT**（编码识别、章节提取、自动分段排版，并复用完整的 EPUB 阅读体验）。
 
 ![阅读器](shots/182-typo.png)
 
@@ -71,7 +71,7 @@ pnpm tauri build
 | 主题（浅色 / 护眼 / 深色） | 三套配色，正文与外壳同步换色 |
 | 字号 / 行距 / 字体 / 版心 | 实时重排，字号 15–30px、行距 1.4–2.4、宋/黑/楷、三档版心 |
 | 窗口自适应 | 自动模式在正文宽度不足 820px 时切为单页，窗口恢复宽度后自动回到双页 |
-| 墨迹批注 | 钢笔 / 荧光笔 / 橡皮，按页保存，可撤销、清空 |
+| 墨迹批注 | 钢笔 / 荧光笔 / 橡皮，按段落 CFI 锚定，改字号/重排后会跟随，可撤销、清空 |
 | 文本高亮 | 选中即浮出四色荧光笔，CFI 锚定，重排后仍跟随文字 |
 | Read Aloud | 系统 TTS 逐句朗读 + 当前句高亮，可调语速与音色，读完自动翻页 |
 | 目录 / 书签 / 进度 / 搜索 | 侧边目录、书签与高亮面板、全书搜索（章节内定位） |
@@ -121,7 +121,7 @@ pnpm tauri build
 | 文件 | 说明 |
 | --- | --- |
 | `Edge Reader.exe` | 绿色版，双击直接运行，无需安装 |
-| `Edge Reader_0.1.3_x64-setup.exe` | NSIS 安装包（当前用户安装，开始菜单创建快捷方式） |
+| `Edge Reader_0.1.4_x64-setup.exe` | NSIS 安装包（当前用户安装，开始菜单创建快捷方式） |
 
 依赖 **WebView2 Runtime**：Windows 11 自带；Windows 10 1809+ 如果没有，安装包会自动下载安装。
 
@@ -193,6 +193,7 @@ macOS 的 IndexedDB 由 WKWebView 管理，通常位于 `~/Library/WebKit/com.ed
 - **窗口自适应**：监听窗口宽度变化，自动模式在正文视口不足 820px 时调用 epub.js 的 `spread('none')` 切成单页，恢复后回到 `spread('auto')`；resize 做 120ms 防抖，并保留当前 CFI 重新分页，避免拖动窗口时反复重排。
 - **EPUB 内部链接**：在每章 iframe 的 content hook 里用捕获阶段接管 `a[href]` 点击，先按当前章节路径解析目标，再兼容 OPF 根相对写法和编码路径，最后调用 `rendition.display()`。跨章节链接和同章节 `#锚点` 都走阅读器跳转，不再依赖 iframe 默认导航。macOS WKWebView 的 sandbox 会阻止只带 `allow-same-origin` 的 iframe 执行父页面挂载的点击监听，因此 EPUB iframe 需要短暂开放 `allow-scripts`；同时在每个章节头部注入 `Content-Security-Policy: script-src 'none'; object-src 'none'`，阻止 EPUB 自带脚本执行，只运行阅读器自己的交互逻辑。
 - **目录与 iframe 交互**：目录面板支持章节筛选，打开时会把当前 `.active` 章节滚到可视区；正文 iframe 内的指针、滚轮和导航快捷键会转发给阅读器外层，确保工具栏能唤醒、方向键/空格与搜索快捷键在正文获得焦点时仍然有效。
+- **墨迹锚定**：每笔记录所在段落的 CFI 与段落框，重排或改字号后按新段落框重新投影；0.1.4 之前保存的无锚点笔迹仍按旧页 CFI 显示。
 - **存储与移除**：书籍二进制、书签、高亮、墨迹、阅读设置全部在本机 IndexedDB（`edge-reader` 库），不上传任何数据。书架移除使用应用内确认框而不是 `window.confirm()`；删除时同时清理书籍文件、阅读状态、书签、高亮和墨迹。
 - **TXT 导入**：先按 BOM、零字节分布和严格编码解码识别 UTF-8 / UTF-16 / GB18030 / GBK / Big5；再用章节标题规则和短篇标题启发式切章，按空行恢复段落，超长章节按段落二次拆分。最后生成带 OPF、nav 和 XHTML 章节的标准 EPUB 存入 IndexedDB，后续阅读完全复用 EPUB 阅读器。
 - **原生拖放**：Tauri 窗口保留原生 drag/drop handler，前端通过 `onDragDropEvent` 接收 Finder / Explorer / Linux 文件管理器拖入的路径；Rust 命令 `read_dropped_file` 校验扩展名和 512 MB 上限后，用 Tauri 的原始二进制 IPC 把内容读回 WebView，避免 base64/JSON 膨胀。浏览器开发模式仍保留 HTML5 拖放回退。
