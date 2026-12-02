@@ -1,6 +1,6 @@
 export type ThemeName = 'light' | 'sepia' | 'dark'
 
-export type BookKind = 'epub' | 'pdf'
+export type BookKind = 'epub' | 'pdf' | 'txt'
 
 export interface ReaderSettings {
   theme: ThemeName

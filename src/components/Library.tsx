@@ -8,12 +8,13 @@ type SortKey = 'recent' | 'added' | 'title'
 interface Props {
   books: BookMeta[]
   busy: string | null
+  nativeDragging?: boolean
   onOpen: (book: BookMeta) => void
   onRemove: (book: BookMeta) => void
   onFiles: (files: File[]) => void
 }
 
-export default function Library({ books, busy, onOpen, onRemove, onFiles }: Props) {
+export default function Library({ books, busy, nativeDragging = false, onOpen, onRemove, onFiles }: Props) {
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<SortKey>('recent')
   const [dragging, setDragging] = useState(false)
@@ -46,7 +47,7 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
     e.preventDefault()
     dragDepth.current = 0
     setDragging(false)
-    const files = Array.from(e.dataTransfer.files).filter((f) => /\.(epub|pdf)$/i.test(f.name))
+    const files = Array.from(e.dataTransfer.files).filter((f) => /\.(epub|pdf|txt)$/i.test(f.name))
     if (files.length) onFiles(files)
   }
 
@@ -177,7 +178,7 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
             <p>
               {books.length
                 ? '换个关键词试试。'
-                : '把 EPUB 或 PDF 拖进窗口，导入后会保留在你的本机书架里。'}
+                : '把 EPUB、PDF 或 TXT 拖进窗口，导入后会保留在你的本机书架里。'}
             </p>
             {!books.length && (
               <button className="btn primary" onClick={pickFiles}>
@@ -197,7 +198,7 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
                   style={book.cover ? undefined : { background: coverGradient(book.title) }}
                 >
                   {book.cover ? <img src={book.cover} alt="" loading="lazy" /> : <span className="cover-title">{book.title}</span>}
-                  {(book.kind ?? 'epub') === 'pdf' && <span className="kind-badge">PDF</span>}
+                  {(book.kind ?? 'epub') !== 'epub' && <span className={`kind-badge ${book.kind ?? ''}`}>{(book.kind ?? '').toUpperCase()}</span>}
                   <span className="cover-veil">
                     <span className="cover-open">
                       <Icon name="book" size={16} /> {book.progress ? '继续阅读' : '开始阅读'}
@@ -249,7 +250,7 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
       <input
         ref={fileRef}
         type="file"
-        accept=".epub,.pdf,application/epub+zip,application/pdf"
+        accept=".epub,.pdf,.txt,application/epub+zip,application/pdf,text/plain"
         multiple
         hidden
         onChange={(e) => {
@@ -259,12 +260,12 @@ export default function Library({ books, busy, onOpen, onRemove, onFiles }: Prop
         }}
       />
 
-      {dragging && (
+      {(dragging || nativeDragging) && (
         <div className="drop-veil">
           <div className="drop-box">
             <Icon name="upload" size={40} />
             <h3>松开即可加入书架</h3>
-            <p>支持 .epub / .pdf 文件，可一次拖入多本</p>
+            <p>支持 .epub / .pdf / .txt 文件，可一次拖入多本</p>
           </div>
         </div>
       )}

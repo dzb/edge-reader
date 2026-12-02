@@ -7,7 +7,14 @@ import { Icon } from './components/Icon'
 import { deleteBook as dbDeleteBook, loadLibrary, putBookFile, saveLibrary } from './lib/db'
 import { readEpubMeta } from './lib/epubMeta'
 import { readPdfMeta } from './lib/pdf'
+import { readTxtBook } from './lib/txt'
+import { baseName, isSupportedBookFile, isTauriHost, listenNativeDrop, readDroppedFile } from './lib/nativeDrop'
 import type { BookMeta } from './types'
+
+interface ImportFile {
+  name: string
+  arrayBuffer: () => Promise<ArrayBuffer>
+}
 
 export default function App() {
   const [books, setBooks] = useState<BookMeta[]>([])
@@ -17,7 +24,10 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null)
   const [removeTarget, setRemoveTarget] = useState<BookMeta | null>(null)
   const [removing, setRemoving] = useState(false)
+  const [nativeDragging, setNativeDragging] = useState(false)
   const cancelRemoveRef = useRef<HTMLButtonElement>(null)
+  const importLock = useRef(false)
+  const importRef = useRef<(files: ImportFile[]) => Promise<void>>(async () => {})
 
   useEffect(() => {
     loadLibrary()
@@ -32,46 +42,99 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [toast])
 
-  async function handleFiles(files: File[]) {
-    if (busy) {
+  async function handleFiles(files: ImportFile[]) {
+    if (importLock.current || busy) {
       setToast('正在导入，请稍候')
       return
     }
-    const added: BookMeta[] = []
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i]
-      if (!/\.(epub|pdf)$/i.test(file.name)) {
-        setToast(`跳过 ${file.name}：只支持 EPUB 或 PDF`)
-        continue
+    importLock.current = true
+    try {
+      const added: BookMeta[] = []
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i]
+        if (!isSupportedBookFile(file.name)) {
+          setToast(`跳过 ${file.name}：只支持 EPUB、PDF 或 TXT`)
+          continue
+        }
+        try {
+          setBusy(files.length > 1 ? `正在导入 ${i + 1}/${files.length}：${file.name}` : `正在导入：${file.name}`)
+          const buffer = await file.arrayBuffer()
+          const size = buffer.byteLength
+          const duplicate =
+            books.find((b) => b.fileName === file.name && b.size === size) ??
+            added.find((b) => b.fileName === file.name && b.size === size)
+          if (duplicate) {
+            setToast(`《${duplicate.title}》已经在书架里了`)
+            continue
+          }
+          let meta: BookMeta
+          let stored: ArrayBuffer = buffer
+          if (/\.txt$/i.test(file.name)) {
+            const txt = await readTxtBook(buffer, file.name)
+            meta = txt.meta
+            stored = txt.data
+          } else if (/\.pdf$/i.test(file.name)) {
+            meta = await readPdfMeta(buffer, file.name)
+          } else {
+            meta = await readEpubMeta(buffer, file.name)
+          }
+          await putBookFile(meta.id, stored)
+          added.push(meta)
+        } catch (err) {
+          console.error(err)
+          setToast(`无法导入 ${file.name}`)
+        }
       }
-      const duplicate =
-        books.find((b) => b.fileName === file.name && b.size === file.size) ??
-        added.find((b) => b.fileName === file.name && b.size === file.size)
-      if (duplicate) {
-        setToast(`《${duplicate.title}》已经在书架里了`)
-        continue
+      if (added.length) {
+        const next = [...added, ...books]
+        setBooks(next)
+        await saveLibrary(next)
+        setToast(added.length > 1 ? `已导入 ${added.length} 本书` : `已导入《${added[0].title}》`)
       }
-      try {
-        setBusy(files.length > 1 ? `正在导入 ${i + 1}/${files.length}：${file.name}` : `正在导入：${file.name}`)
-        const buffer = await file.arrayBuffer()
-        const meta = /\.pdf$/i.test(file.name)
-          ? await readPdfMeta(buffer, file.name)
-          : await readEpubMeta(buffer, file.name)
-        await putBookFile(meta.id, buffer)
-        added.push(meta)
-      } catch (err) {
-        console.error(err)
-        setToast(`无法导入 ${file.name}`)
-      }
+    } finally {
+      importLock.current = false
+      setBusy(null)
     }
-    if (added.length) {
-      const next = [...added, ...books]
-      setBooks(next)
-      await saveLibrary(next)
-      setToast(added.length > 1 ? `已导入 ${added.length} 本书` : `已导入《${added[0].title}》`)
-    }
-    setBusy(null)
   }
+
+  importRef.current = handleFiles
+
+  useEffect(() => {
+    if (openId || !isTauriHost()) {
+      setNativeDragging(false)
+      return
+    }
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    listenNativeDrop({
+      onActive: setNativeDragging,
+      onDrop: (paths) => {
+        const supported = paths.filter((path) => isSupportedBookFile(baseName(path)))
+        if (!supported.length) {
+          setToast('只支持 EPUB、PDF 或 TXT 文件')
+          return
+        }
+        const files: ImportFile[] = supported.map((path) => ({
+          name: baseName(path),
+          arrayBuffer: () => readDroppedFile(path),
+        }))
+        void importRef.current(files)
+      },
+    })
+      .then((stop) => {
+        if (disposed) stop()
+        else unlisten = stop
+      })
+      .catch((err) => {
+        console.error(err)
+        setNativeDragging(false)
+      })
+    return () => {
+      disposed = true
+      unlisten?.()
+      setNativeDragging(false)
+    }
+  }, [openId])
 
   useEffect(() => {
     if (!removeTarget) return
@@ -123,7 +186,14 @@ export default function App() {
   return (
     <div className="app">
       {loaded && !openBookMeta && (
-        <Library books={books} busy={busy} onOpen={openBook} onRemove={setRemoveTarget} onFiles={handleFiles} />
+        <Library
+          books={books}
+          busy={busy}
+          nativeDragging={nativeDragging}
+          onOpen={openBook}
+          onRemove={setRemoveTarget}
+          onFiles={handleFiles}
+        />
       )}
       {openBookMeta && (openBookMeta.kind ?? 'epub') === 'pdf' && (
         <PdfReader

@@ -1,8 +1,8 @@
 # Edge Reader
 
-复刻 Classic Microsoft Edge（EdgeHTML 时代，2015–2020）内置 **EPUB / PDF 阅读体验** 的桌面阅读器。
+复刻 Classic Microsoft Edge（EdgeHTML 时代，2015–2020）内置 **EPUB / PDF / TXT 阅读体验** 的桌面阅读器。
 
-目前已支持 **EPUB**（双页书卷、翻页动效、排版主题、书签/高亮/墨迹、朗读、搜索、书架）与 **PDF**（单页 / 双页 / 连续三种视图、缩放旋转、墨迹与文字高亮、朗读、全文搜索、内嵌目录）。
+目前已支持 **EPUB**（双页书卷、翻页动效、排版主题、书签/高亮/墨迹、朗读、搜索、书架）、**PDF**（单页 / 双页 / 连续三种视图、缩放旋转、墨迹与文字高亮、朗读、全文搜索、内嵌目录）以及 **TXT**（编码识别、章节提取、自动分段排版，并复用完整的 EPUB 阅读体验）。
 
 ![阅读器](shots/182-typo.png)
 
@@ -77,10 +77,21 @@ pnpm tauri build
 | 目录 / 书签 / 进度 / 搜索 | 侧边目录、书签与高亮面板、全书搜索（章节内定位） |
 | EPUB 内部链接 | 正文中的跨章节链接和同章节锚点由阅读器接管，按当前文档位置解析并跳转 |
 | 大目录导航 | 目录支持即时筛选；打开时自动滚到当前章节，3198 条的大目录也能快速定位 |
-| 书架 | 导入、封面网格、继续阅读、进度条、移除 |
+| 书架 | 导入 EPUB / PDF / TXT，支持 Finder / Explorer / 文件管理器原生拖入，封面网格、继续阅读、进度条、移除 |
 | 安全移除 | 应用内确认框；确认后删除书籍文件、阅读进度、书签、高亮与墨迹，不依赖 WKWebView 原生 confirm |
 
 > 翻页动效依据：基础层次来自 2018 年 Edge Legacy EPUB 阅读器实机录屏（[How to sideload EPUB Books on Microsoft Edge](https://www.youtube.com/watch?v=YzG0l2rNYIA)）的逐帧分析；最终以 macOS「图书」为准：一张连续纸面、正文整体横向滑过，不使用左右纸卡或可见书缝。
+
+## TXT 阅读器
+
+| 能力 | 实现 |
+| --- | --- |
+| 编码识别 | UTF-8 / UTF-16（含 BOM 与无 BOM 探测）/ GB18030 / GBK / Big5 |
+| 章节提取 | 第 X 章 / 回 / 卷 / 篇 / 部 / 集、序章、楔子、番外，以及短篇标题启发式识别 |
+| 自动排版 | 空行分段、硬换行合并、首行缩进交给阅读主题、超长章节自动拆分 |
+| 阅读体验 | 导入时生成标准 EPUB，自动获得分页、双页自适应、主题字体、书签、高亮、墨迹、朗读、搜索和 TXT 内部目录 |
+
+> 已用桌面素材验证：UTF-8 长篇合集可自动识别 42 个章节/短篇；GB18030、UTF-16 与无章节标题文本均可正确导入和排版。
 
 ## PDF 阅读器
 
@@ -183,6 +194,8 @@ macOS 的 IndexedDB 由 WKWebView 管理，通常位于 `~/Library/WebKit/com.ed
 - **EPUB 内部链接**：在每章 iframe 的 content hook 里用捕获阶段接管 `a[href]` 点击，先按当前章节路径解析目标，再兼容 OPF 根相对写法和编码路径，最后调用 `rendition.display()`。跨章节链接和同章节 `#锚点` 都走阅读器跳转，不再依赖 iframe 默认导航。macOS WKWebView 的 sandbox 会阻止只带 `allow-same-origin` 的 iframe 执行父页面挂载的点击监听，因此 EPUB iframe 需要短暂开放 `allow-scripts`；同时在每个章节头部注入 `Content-Security-Policy: script-src 'none'; object-src 'none'`，阻止 EPUB 自带脚本执行，只运行阅读器自己的交互逻辑。
 - **目录与 iframe 交互**：目录面板支持章节筛选，打开时会把当前 `.active` 章节滚到可视区；正文 iframe 内的指针、滚轮和导航快捷键会转发给阅读器外层，确保工具栏能唤醒、方向键/空格与搜索快捷键在正文获得焦点时仍然有效。
 - **存储与移除**：书籍二进制、书签、高亮、墨迹、阅读设置全部在本机 IndexedDB（`edge-reader` 库），不上传任何数据。书架移除使用应用内确认框而不是 `window.confirm()`；删除时同时清理书籍文件、阅读状态、书签、高亮和墨迹。
+- **TXT 导入**：先按 BOM、零字节分布和严格编码解码识别 UTF-8 / UTF-16 / GB18030 / GBK / Big5；再用章节标题规则和短篇标题启发式切章，按空行恢复段落，超长章节按段落二次拆分。最后生成带 OPF、nav 和 XHTML 章节的标准 EPUB 存入 IndexedDB，后续阅读完全复用 EPUB 阅读器。
+- **原生拖放**：Tauri 窗口保留原生 drag/drop handler，前端通过 `onDragDropEvent` 接收 Finder / Explorer / Linux 文件管理器拖入的路径；Rust 命令 `read_dropped_file` 校验扩展名和 512 MB 上限后，用 Tauri 的原始二进制 IPC 把内容读回 WebView，避免 base64/JSON 膨胀。浏览器开发模式仍保留 HTML5 拖放回退。
 - **PDF 渲染**：`pdfjs-dist` 6 在 Worker 中解析，逐页渲染到 canvas（按 devicePixelRatio 2× 出图，再按 CSS 尺寸显示）。页面排成一条横向长轨，每屏一个「视图」（单页或双页），只渲染当前视图与相邻视图的页面。
 - **PDF 文字层**：pdf.js 的 TextLayer 负责选择与搜索高亮；文本提取做 NFKC 归一化，解决嵌入字体把汉字映射成康熙部首导致搜不到的问题。
 - **PDF 交互**：分页视图使用 520ms 的轨道滑动过渡，与 EPUB 的节奏保持一致；双页模式会先用与单页相同的页面比例测算两张并排所需的宽度，舞台不足时自动切为单页，而不是把双页横向压小；缩放、旋转、切换单双页即时重排；跨两屏以上的跳转（目录、搜索）直接落位，不做长距离滑动。连续滚动模式把所有页排成纵向长卷，滚动位置实时映射页码，切回分页模式时停在同一页。
@@ -211,6 +224,8 @@ src/
     db.ts                  IndexedDB
     epubMeta.ts            导入时读取元数据与封面
     pdf.ts                 pdf.js 封装、PDF 元数据与封面、文本提取
+    txt.ts                 TXT 编码识别、章节提取、EPUB 生成
+    nativeDrop.ts          Tauri 原生拖放监听与二进制文件读取
     theme.ts               配色、字体栈、正文样式注入
     useReadAloud.ts        TTS 引擎
     platform.ts            平台检测与快捷键文案
@@ -224,7 +239,7 @@ src-tauri/                 Tauri 2 工程
 
 ## 用真实书验证
 
-把桌面上的 EPUB 拖进书架即可。样例测试使用了：
+把桌面上的 EPUB / PDF / TXT 拖进书架即可。样例测试使用了：
 
 - 《共济会：世界的隐形操控者》（0.4 MB，84 章，繁体中文竖排段落）
 - 更大体量的合集（27 MB）也能导入，首次打开会多花几秒生成进度索引。

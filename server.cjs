@@ -27,6 +27,7 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
   '.epub': 'application/epub+zip',
+  '.txt': 'text/plain; charset=utf-8',
 }
 
 if (!fs.existsSync(path.join(ROOT, 'index.html'))) {

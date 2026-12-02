@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.1",
   "type": "module",
-  "description": "A faithful recreation of the Classic Microsoft Edge (EdgeHTML) EPUB reading experience.",
+  "description": "A faithful recreation of the Classic Microsoft Edge (EdgeHTML) EPUB/PDF/TXT reading experience.",
   "scripts": {
     "dev": "vite --port 5183 --strictPort",
     "build": "tsc --noEmit && vite build",
@@ -15,6 +15,7 @@
     "@tauri-apps/api": "^2.13.0",
     "epubjs": "^0.3.93",
     "idb-keyval": "^6.3.0",
+    "jszip": "^3.10.2",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

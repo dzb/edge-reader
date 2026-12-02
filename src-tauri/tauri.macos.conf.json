@@ -6,8 +6,8 @@
       "dmg"
     ],
     "category": "Reference",
-    "shortDescription": "Classic Edge style EPUB / PDF reader",
-    "longDescription": "A local-first desktop reader recreating the Classic Microsoft Edge EPUB and PDF reading experience.",
+    "shortDescription": "Classic Edge style EPUB / PDF / TXT reader",
+    "longDescription": "A local-first desktop reader recreating the Classic Microsoft Edge EPUB, PDF and TXT reading experience.",
     "copyright": "Copyright © Edge Reader contributors",
     "macOS": {
       "minimumSystemVersion": "11.0",
