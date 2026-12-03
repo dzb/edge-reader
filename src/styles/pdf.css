@@ -404,3 +404,56 @@
   border-color: var(--accent);
   background: var(--page);
 }
+
+
+.pdf-zoom {
+  position: relative;
+}
+
+.pdf-zoom-caret {
+  width: 20px !important;
+  margin-left: -2px;
+}
+
+.pdf-zoom-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  min-width: 132px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bar);
+  box-shadow: 0 14px 34px -12px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+}
+
+.pdf-zoom-menu button {
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pdf-zoom-menu button:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.pdf-zoom-menu button.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pdf-zoom-menu .sep {
+  display: block;
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}

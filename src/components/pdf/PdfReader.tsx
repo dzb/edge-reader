@@ -115,6 +115,8 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 })
   const [zoomEditing, setZoomEditing] = useState(false)
   const [zoomInput, setZoomInput] = useState('')
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false)
+  const zoomMenuRef = useRef<HTMLDivElement>(null)
   const [sliding, setSliding] = useState(false)
   const [mode, setMode] = useState<'paged' | 'continuous'>('paged')
 
@@ -565,6 +567,20 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   )
 
   // --------------------------------------------------------------- zooming
+  function chooseZoomPreset(value: 'page' | 'width' | number) {
+    setZoomMenuOpen(false)
+    if (value === 'page') {
+      setFit('page')
+      return
+    }
+    if (value === 'width') {
+      setFit('width')
+      return
+    }
+    setFit('custom')
+    setScale(clamp(value / 75, 0.2, 5))
+  }
+
   function applyZoomInput() {
     const value = Number(zoomInput)
     if (!Number.isFinite(value) || value <= 0) return
@@ -579,12 +595,22 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     setScale((s) => clamp(Number((s * (delta > 0 ? 1.15 : 1 / 1.15)).toFixed(3)), 0.2, 5))
   }
 
+  useEffect(() => {
+    if (!zoomMenuOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!zoomMenuRef.current?.contains(event.target as Node)) setZoomMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [zoomMenuOpen])
+
   // ------------------------------------------------------------- shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null
       if (e.key === 'Escape') {
-        if (panel) setPanel(null)
+        if (zoomMenuOpen) setZoomMenuOpen(false)
+        else if (panel) setPanel(null)
         else if (inkActive) setInkActive(false)
         else if (selection) setSelection(null)
         return
@@ -644,7 +670,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panel, inkActive, selection, stepView, goToView, views.length, mode, goToPage, numPages, toggleBookmark])
+  }, [panel, inkActive, selection, stepView, goToView, views.length, mode, goToPage, numPages, toggleBookmark, zoomMenuOpen])
 
   async function toggleFullscreen() {
     try {
@@ -1126,9 +1152,48 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
                     if (event.key === 'Enter') event.currentTarget.blur()
                   }}
                 />
+                <button
+                  className={`icon-btn pdf-zoom-caret ${zoomMenuOpen ? 'on' : ''}`}
+                  onClick={() => setZoomMenuOpen((open) => !open)}
+                  title="预设缩放"
+                  aria-label="预设缩放"
+                  aria-haspopup="menu"
+                  aria-expanded={zoomMenuOpen}
+                >
+                  <Icon name="chevron-down" size={14} />
+                </button>
                 <button className="icon-btn" onClick={() => zoom(1)} title={`放大 (${shortcutLabel('+')})`} aria-label="放大">
                   <Icon name="zoom-in" size={18} />
                 </button>
+                {zoomMenuOpen && (
+                  <div className="pdf-zoom-menu" ref={zoomMenuRef} role="menu">
+                    <button
+                      className={fit === 'page' ? 'active' : ''}
+                      onClick={() => chooseZoomPreset('page')}
+                      role="menuitem"
+                    >
+                      适合页面
+                    </button>
+                    <button
+                      className={fit === 'width' ? 'active' : ''}
+                      onClick={() => chooseZoomPreset('width')}
+                      role="menuitem"
+                    >
+                      适合宽度
+                    </button>
+                    <i className="sep" />
+                    {[50, 75, 100, 125, 150, 200].map((value) => (
+                      <button
+                        key={value}
+                        className={fit === 'custom' && Math.round(scale * 75) === value ? 'active' : ''}
+                        onClick={() => chooseZoomPreset(value)}
+                        role="menuitem"
+                      >
+                        {value}%
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <button
