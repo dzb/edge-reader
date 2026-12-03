@@ -4,14 +4,15 @@ import type {
   BookMeta,
   Bookmark,
   BookState,
+  GlobalSettings,
   Highlight,
   InkStroke,
   LocatedChapter,
   ReaderSettings,
   TocEntry,
 } from '../../types'
-import { EMPTY_BOOK_STATE, DEFAULT_SETTINGS } from '../../types'
-import { getBookFile, getBookState, saveBookState } from '../../lib/db'
+import { EMPTY_BOOK_STATE, DEFAULT_SETTINGS, DEFAULT_GLOBAL_SETTINGS } from '../../types'
+import { getBookFile, getBookState, loadGlobalSettings, saveBookState, saveGlobalSettings } from '../../lib/db'
 import { MEASURES, PALETTES, FONT_STACKS, installContentStyles, paletteVars } from '../../lib/theme'
 import { clamp, debounce, normalizeHref, pct, uid } from '../../lib/util'
 import { shortcutLabel } from '../../lib/platform'
@@ -28,6 +29,10 @@ function normalizeSettings(raw: Partial<ReaderSettings> | undefined): ReaderSett
     theme: merged.theme in PALETTES ? merged.theme : DEFAULT_SETTINGS.theme,
     measure: merged.measure in MEASURES ? merged.measure : DEFAULT_SETTINGS.measure,
     font: merged.font in FONT_STACKS ? merged.font : DEFAULT_SETTINGS.font,
+    fontSource:
+      merged.fontSource === 'publisher' || merged.fontSource === 'reader'
+        ? merged.fontSource
+        : 'publisher-font',
     spread: merged.spread === 'single' ? 'single' : 'auto',
     fontSize: clamp(Number(merged.fontSize) || DEFAULT_SETTINGS.fontSize, 12, 34),
     lineHeight: clamp(Number(merged.lineHeight) || DEFAULT_SETTINGS.lineHeight, 1.2, 2.6),
@@ -184,6 +189,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
   const [settings, setSettings] = useState<ReaderSettings>(DEFAULT_SETTINGS)
   settingsRef.current = settings
+  const [globalSettings, setGlobalSettings] = useState<GlobalSettings>(DEFAULT_GLOBAL_SETTINGS)
+  const [settingsOverride, setSettingsOverride] = useState<Partial<ReaderSettings> | null>(null)
+  const [settingsScope, setSettingsScope] = useState<'global' | 'book'>('global')
   const [booted, setBooted] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loc, setLoc] = useState<LocatedChapter>(locRef.current)
@@ -257,13 +265,14 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
       highlights,
       ink,
       settings,
+      settingsOverride: settingsScope === 'book' ? (settingsOverride ?? settings) : null,
     }
     lastStateRef.current = state
     persist(state)
     if (loc.cfi && loc.cfi !== meta.location) {
       metaChangeRef.current({ location: loc.cfi, progress: loc.percent })
     }
-  }, [loc.cfi, loc.percent, bookmarks, highlights, ink, settings, persist, meta.location])
+  }, [loc.cfi, loc.percent, bookmarks, highlights, ink, settings, settingsOverride, settingsScope, persist, meta.location])
 
   useEffect(() => {
     const flush = () => {
@@ -299,7 +308,20 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
         if (!file) throw new Error('没有找到这本书的文件，请重新导入。')
         const st = (await getBookState(meta.id)) ?? EMPTY_BOOK_STATE
         if (disposed) return
-        const s: ReaderSettings = normalizeSettings(st.settings)
+        const storedGlobal = await loadGlobalSettings()
+        if (disposed) return
+        const globalNext: GlobalSettings = {
+          version: 1,
+          epub: normalizeSettings(storedGlobal?.epub),
+          pdf: { ...DEFAULT_GLOBAL_SETTINGS.pdf, ...(storedGlobal?.pdf ?? {}) },
+        }
+        setGlobalSettings(globalNext)
+        const legacy = st.settings && Object.keys(st.settings).length ? st.settings : null
+        const override = st.settingsOverride !== undefined ? st.settingsOverride : legacy
+        const effectiveOverride = override ?? null
+        setSettingsOverride(effectiveOverride)
+        setSettingsScope(effectiveOverride ? 'book' : 'global')
+        const s: ReaderSettings = normalizeSettings({ ...globalNext.epub, ...(effectiveOverride ?? {}) })
         setSettings(s)
         settingsRef.current = s
         const marks = Array.isArray(st.bookmarks) ? st.bookmarks : []
@@ -670,11 +692,11 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     }
     const t = window.setTimeout(repaginate, 90)
     return () => window.clearTimeout(t)
-  }, [settings.fontSize, settings.lineHeight, settings.font, settings.measure, settings.spread, effectiveSingle, viewportWidth, repaginate])
+  }, [settings.fontSize, settings.lineHeight, settings.font, settings.measure, settings.spread, settings.fontSource, effectiveSingle, viewportWidth, repaginate])
 
   useEffect(() => {
     applyContentStyles()
-  }, [settings.theme, settings.fontSize, settings.lineHeight, settings.font, settings.justify, settings.indent, applyContentStyles])
+  }, [settings.theme, settings.fontSize, settings.lineHeight, settings.font, settings.justify, settings.indent, settings.fontSource, applyContentStyles])
 
   /** Warm the neighbours so a turn spends its time on layout, not unzipping. */
   const preloadNeighbours = useCallback(() => {
@@ -893,6 +915,34 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panel, inkActive, selection, turn, loc.cfi])
+
+  function updateSettings(patch: Partial<ReaderSettings>) {
+    if (settingsScope === 'book') {
+      setSettingsOverride((prev) => ({ ...(prev ?? {}), ...patch }))
+      setSettings((prev) => normalizeSettings({ ...prev, ...patch }))
+      return
+    }
+    setGlobalSettings((prev) => {
+      const epub = normalizeSettings({ ...prev.epub, ...patch })
+      void saveGlobalSettings({ ...prev, epub }).catch(() => {})
+      return { ...prev, epub }
+    })
+    setSettings((prev) => normalizeSettings({ ...prev, ...patch }))
+  }
+
+  function changeSettingsScope(next: 'global' | 'book') {
+    if (next === settingsScope) return
+    if (next === 'book') {
+      setSettingsOverride({ ...settings })
+      setSettingsScope('book')
+      setToast('这本书开始使用独立设置')
+      return
+    }
+    setSettingsOverride(null)
+    setSettingsScope('global')
+    setSettings(normalizeSettings(globalSettings.epub))
+    setToast('已改为跟随全局设置')
+  }
 
   async function toggleFullscreen() {
     try {
@@ -1365,7 +1415,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           {panel === 'settings' && (
             <SettingsPanel
               settings={settings}
-              onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+              scope={settingsScope}
+              onScopeChange={changeSettingsScope}
+              onChange={updateSettings}
               onClose={() => setPanel(null)}
             />
           )}

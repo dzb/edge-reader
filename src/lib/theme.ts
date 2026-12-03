@@ -65,35 +65,37 @@ export const MEASURES: Record<ReaderSettings['measure'], number> = {
 }
 
 export function contentCss(s: ReaderSettings, p: Palette): string {
+  const mode = s.fontSource ?? 'publisher-font'
+  const publisher = mode === 'publisher'
+  const customFont = mode === 'reader'
   const align = s.justify ? 'justify' : 'start'
   const indent = s.indent ? '2em' : '0'
-  return `
-  html { background: ${p.page} !important; }
-  body {
-    background: ${p.page} !important;
-    color: ${p.text} !important;
-    font-family: ${FONT_STACKS[s.font]} !important;
+
+  const typography = publisher
+    ? ''
+    : `
     font-size: ${s.fontSize}px !important;
     line-height: ${s.lineHeight} !important;
     text-align: ${align};
     text-justify: inter-ideograph;
-    line-break: strict;
-    letter-spacing: 0.012em;
-    -webkit-font-smoothing: antialiased;
-    -webkit-text-size-adjust: 100%;
-    text-rendering: optimizeLegibility;
-    padding: 0 !important;
-    margin: 0 !important;
-    overflow-wrap: break-word;
-  }
-  p, div, li, dd, dt, blockquote, td, th, figcaption { font-size: 1em !important; }
+    letter-spacing: 0.012em;`
+  const family = customFont ? `font-family: ${FONT_STACKS[s.font]} !important;` : ''
+  const blockSize = publisher
+    ? ''
+    : `p, div, li, dd, dt, blockquote, td, th, figcaption { font-size: 1em !important; }`
+  const paragraphs = publisher
+    ? ''
+    : `
   p {
     margin: 0 0 0.42em 0 !important;
     text-indent: ${indent} !important;
     orphans: 2;
     widows: 2;
   }
-  p + p { margin-top: 0 !important; }
+  p + p { margin-top: 0 !important; }`
+  const headings = publisher
+    ? ''
+    : `
   h1, h2, h3, h4, h5, h6 {
     text-indent: 0 !important;
     font-weight: 600 !important;
@@ -103,16 +105,40 @@ export function contentCss(s: ReaderSettings, p: Palette): string {
     break-after: avoid-column;
     page-break-after: avoid;
   }
-  h1 + p, h2 + p, h3 + p, h4 + p { text-indent: ${indent} !important; }
+  h1 + p, h2 + p, h3 + p, h4 + p { text-indent: ${indent} !important; }`
+  const lists = publisher
+    ? ''
+    : `
   li, td, th, figcaption, caption { text-indent: 0 !important; text-align: ${align}; }
   ul, ol { margin: 0.55em 0 !important; padding-left: 1.5em !important; }
-  li { margin: 0.18em 0 !important; }
+  li { margin: 0.18em 0 !important; }`
+  const quoteIndent = publisher ? '' : 'text-indent: 0 !important;'
+
+  return `
+  html { background: ${p.page} !important; }
+  body {
+    background: ${p.page} !important;
+    color: ${p.text} !important;
+    ${family}
+    -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow-wrap: break-word;
+    ${publisher ? '' : 'line-break: strict;'}
+    ${typography}
+  }
+  ${blockSize}
+  ${paragraphs}
+  ${headings}
+  ${lists}
   blockquote {
     margin: 0.8em 0 !important;
     padding-left: 1em;
     border-left: 2px solid ${p.line};
     color: ${p.muted} !important;
-    text-indent: 0 !important;
+    ${quoteIndent}
   }
   img, svg, video, image {
     max-width: 100% !important;

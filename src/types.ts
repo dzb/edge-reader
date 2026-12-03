@@ -2,6 +2,8 @@ export type ThemeName = 'light' | 'sepia' | 'dark'
 
 export type BookKind = 'epub' | 'pdf' | 'txt'
 
+export type FontSource = 'publisher' | 'publisher-font' | 'reader'
+
 export interface ReaderSettings {
   theme: ThemeName
   fontSize: number
@@ -11,6 +13,8 @@ export interface ReaderSettings {
   spread: 'auto' | 'single'
   indent: boolean
   justify: boolean
+  /** How much of the book's own typography to respect. */
+  fontSource: FontSource
 }
 
 export const DEFAULT_SETTINGS: ReaderSettings = {
@@ -22,6 +26,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   spread: 'auto',
   indent: true,
   justify: true,
+  fontSource: 'publisher-font',
 }
 
 export interface BookMeta {
@@ -117,7 +122,27 @@ export interface BookState {
   highlights: Highlight[]
   ink: Record<string, InkStroke[]>
   settings: Partial<ReaderSettings>
+  /** null/undefined means the book follows the global defaults. */
+  settingsOverride?: Partial<ReaderSettings> | null
   pdf?: PdfState
+}
+
+export interface PdfDefaults {
+  mode: 'paged' | 'continuous'
+  spread: 'single' | 'double'
+  fit: 'width' | 'page'
+}
+
+export interface GlobalSettings {
+  version: 1
+  epub: ReaderSettings
+  pdf: PdfDefaults
+}
+
+export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
+  version: 1,
+  epub: DEFAULT_SETTINGS,
+  pdf: { mode: 'paged', spread: 'double', fit: 'page' },
 }
 
 export const EMPTY_BOOK_STATE: BookState = {

@@ -69,6 +69,7 @@ pnpm tauri build
 | 翻页动效 | 像 macOS「图书」一样让正文在连续纸面上横向滑过，520ms ease-in-out；换章时文字淡出/淡入；按住方向键则瞬时翻页 |
 | 阅读栏自动隐藏 | 鼠标静止 3.2s 后上下栏淡出，移动即回 |
 | 主题（浅色 / 护眼 / 深色） | 三套配色，正文与外壳同步换色 |
+| 设置作用域 | 全局默认 + 每书可选覆盖；排版来源支持「出版商版式 / 出版商字体+阅读器字号 / 阅读器版式」 |
 | 字号 / 行距 / 字体 / 版心 | 实时重排，字号 15–30px、行距 1.4–2.4、宋/黑/楷、三档版心 |
 | 窗口自适应 | 自动模式在正文宽度不足 820px 时切为单页，窗口恢复宽度后自动回到双页 |
 | 墨迹批注 | 钢笔 / 荧光笔 / 橡皮，按段落 CFI 锚定，改字号/重排后会跟随，可撤销、清空 |
@@ -121,7 +122,7 @@ pnpm tauri build
 | 文件 | 说明 |
 | --- | --- |
 | `Edge Reader.exe` | 绿色版，双击直接运行，无需安装 |
-| `Edge Reader_0.1.6_x64-setup.exe` | NSIS 安装包（当前用户安装，开始菜单创建快捷方式） |
+| `Edge Reader_0.1.7_x64-setup.exe` | NSIS 安装包（当前用户安装，开始菜单创建快捷方式） |
 
 依赖 **WebView2 Runtime**：Windows 11 自带；Windows 10 1809+ 如果没有，安装包会自动下载安装。
 
@@ -194,6 +195,7 @@ macOS 的 IndexedDB 由 WKWebView 管理，通常位于 `~/Library/WebKit/com.ed
 - **EPUB 内部链接**：在每章 iframe 的 content hook 里用捕获阶段接管 `a[href]` 点击，先按当前章节路径解析目标，再兼容 OPF 根相对写法和编码路径，最后调用 `rendition.display()`。跨章节链接和同章节 `#锚点` 都走阅读器跳转，不再依赖 iframe 默认导航。macOS WKWebView 的 sandbox 会阻止只带 `allow-same-origin` 的 iframe 执行父页面挂载的点击监听，因此 EPUB iframe 需要短暂开放 `allow-scripts`；同时在每个章节头部注入 `Content-Security-Policy: script-src 'none'; object-src 'none'`，阻止 EPUB 自带脚本执行，只运行阅读器自己的交互逻辑。
 - **目录与 iframe 交互**：目录面板支持章节筛选，打开时会把当前 `.active` 章节滚到可视区；正文 iframe 内的指针、滚轮和导航快捷键会转发给阅读器外层，确保工具栏能唤醒、方向键/空格与搜索快捷键在正文获得焦点时仍然有效。
 - **墨迹锚定**：每笔记录所在段落的 CFI 与段落框，重排或改字号后按新段落框重新投影；0.1.4 之前保存的无锚点笔迹仍按旧页 CFI 显示。
+- **设置分层**：`settings:global` 保存默认值，每本书的 `settingsOverride` 为空时跟随全局；旧书的每书设置自动迁移为独立设置，不会突然变化。排版来源三档：出版商版式（只换配色）、出版商字体+阅读器字号（保留嵌入字体，覆盖字号/行距/缩进）、阅读器版式（全部由阅读器决定）。
 - **存储与移除**：书籍二进制、书签、高亮、墨迹、阅读设置全部在本机 IndexedDB（`edge-reader` 库），不上传任何数据。书架移除使用应用内确认框而不是 `window.confirm()`；删除时同时清理书籍文件、阅读状态、书签、高亮和墨迹。
 - **TXT 导入**：先按 BOM、零字节分布和严格编码解码识别 UTF-8 / UTF-16 / GB18030 / GBK / Big5；再用章节标题规则和短篇标题启发式切章，按空行恢复段落，超长章节按段落二次拆分。最后生成带 OPF、nav 和 XHTML 章节的标准 EPUB 存入 IndexedDB，后续阅读完全复用 EPUB 阅读器。
 - **原生拖放**：Tauri 窗口保留原生 drag/drop handler，前端通过 `onDragDropEvent` 接收 Finder / Explorer / Linux 文件管理器拖入的路径；Rust 命令 `read_dropped_file` 校验扩展名和 512 MB 上限后，用 Tauri 的原始二进制 IPC 把内容读回 WebView，避免 base64/JSON 膨胀。浏览器开发模式仍保留 HTML5 拖放回退。

@@ -1,5 +1,5 @@
 import { createStore, delMany, get, set } from 'idb-keyval'
-import type { BookMeta, BookState } from '../types'
+import type { BookMeta, BookState, GlobalSettings } from '../types'
 
 const store = createStore('edge-reader', 'kv')
 
@@ -10,6 +10,14 @@ export async function loadLibrary(): Promise<BookMeta[]> {
 
 export async function saveLibrary(books: BookMeta[]): Promise<void> {
   await set('library', books, store)
+}
+
+export async function loadGlobalSettings(): Promise<GlobalSettings | undefined> {
+  return (await get('settings:global', store)) as GlobalSettings | undefined
+}
+
+export async function saveGlobalSettings(settings: GlobalSettings): Promise<void> {
+  await set('settings:global', settings, store)
 }
 
 export async function getBookFile(id: string): Promise<ArrayBuffer | undefined> {
