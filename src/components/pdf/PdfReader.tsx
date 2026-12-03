@@ -146,7 +146,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const numPages = doc?.numPages ?? 0
   const palette = PALETTES.light
 
-  const displaySize = useCallback((index: number) => sizes[index] ?? { w: 0, h: 0 }, [sizes])
+  const displaySize = useCallback((index: number) => sizes[index] ?? sizes[0] ?? { w: 0, h: 0 }, [sizes])
 
   // A two-page spread must remain at the same readable scale as a single page,
   // instead of being squeezed to half-width. If the stage cannot hold two full
@@ -301,56 +301,73 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         taskRef.current = task
         docRef.current = d
         setDoc(d)
-        setLoading(`正在解析 PDF（共 ${d.numPages} 页）…`)
+        setLoading('正在打开 PDF…')
 
-        // Measure pages in small batches instead of one worker round-trip per
-        // page; a 600-page book would otherwise keep the overlay up for seconds.
-        const sizes: { w: number; h: number }[] = new Array(d.numPages)
-        const batchSize = 8
-        for (let start = 1; start <= d.numPages; start += batchSize) {
-          if (disposed) return
-          const end = Math.min(d.numPages, start + batchSize - 1)
-          const batch = await Promise.all(
-            Array.from({ length: end - start + 1 }, (_, offset) => d.getPage(start + offset)),
-          )
-          batch.forEach((pdfPage, offset) => {
-            const viewport = pdfPage.getViewport({ scale: 1 })
-            sizes[start - 1 + offset] = { w: viewport.width, h: viewport.height }
-          })
-          setLoading(`正在解析 PDF（${end}/${d.numPages}）…`)
+        // Show the first page immediately and measure the rest in the
+        // background; a 600-page book should not wait for 600 round-trips.
+        const initial: { w: number; h: number }[] = new Array(d.numPages)
+        try {
+          const firstPage = await d.getPage(1)
+          const firstViewport = firstPage.getViewport({ scale: 1 })
+          initial[0] = { w: firstViewport.width, h: firstViewport.height }
+        } catch {
+          initial[0] = { w: 595, h: 842 }
         }
         if (disposed) return
-        setSizes(sizes)
-        setPage(clamp(Number(stored.location) || pdfState.page || 1, 1, d.numPages))
-        setPageInput(String(clamp(Number(stored.location) || pdfState.page || 1, 1, d.numPages)))
+        setSizes(initial.slice())
+        const initialPage = clamp(Number(stored.location) || pdfState.page || 1, 1, d.numPages)
+        setPage(initialPage)
+        setPageInput(String(initialPage))
+        setLoading('')
 
-        try {
-          const raw = await d.getOutline()
-          if (raw?.length) {
-            const items: OutlineItem[] = []
-            const walk = async (nodes: any[], depth: number) => {
-              for (const node of nodes) {
-                let target: number | null = null
-                try {
-                  let dest = node.dest
-                  if (typeof dest === 'string') dest = await d.getDestination(dest)
-                  if (Array.isArray(dest) && dest[0]) {
-                    target = (await d.getPageIndex(dest[0])) + 1
-                  }
-                } catch {
-                  target = null
-                }
-                if (target) items.push({ title: String(node.title || '未命名'), page: target, depth })
-                if (node.items?.length) await walk(node.items, depth + 1)
-              }
+        void (async () => {
+          const measured = initial.slice()
+          const batchSize = 12
+          for (let start = 2; start <= d.numPages; start += batchSize) {
+            if (disposed) return
+            const end = Math.min(d.numPages, start + batchSize - 1)
+            try {
+              const batch = await Promise.all(
+                Array.from({ length: end - start + 1 }, (_, offset) => d.getPage(start + offset)),
+              )
+              batch.forEach((pdfPage, offset) => {
+                const viewport = pdfPage.getViewport({ scale: 1 })
+                measured[start - 1 + offset] = { w: viewport.width, h: viewport.height }
+              })
+              if (!disposed) setSizes(measured.slice())
+            } catch {
+              /* skip pages that cannot be measured */
             }
-            await walk(raw, 0)
-            if (!disposed) setOutline(items)
           }
-        } catch {
-          /* outline is optional */
-        }
-        if (!disposed) setLoading('')
+          if (disposed) return
+
+          try {
+            const raw = await d.getOutline()
+            if (raw?.length) {
+              const items: OutlineItem[] = []
+              const walk = async (nodes: any[], depth: number) => {
+                for (const node of nodes) {
+                  let target: number | null = null
+                  try {
+                    let dest = node.dest
+                    if (typeof dest === 'string') dest = await d.getDestination(dest)
+                    if (Array.isArray(dest) && dest[0]) {
+                      target = (await d.getPageIndex(dest[0])) + 1
+                    }
+                  } catch {
+                    target = null
+                  }
+                  if (target) items.push({ title: String(node.title || '未命名'), page: target, depth })
+                  if (node.items?.length) await walk(node.items, depth + 1)
+                }
+              }
+              await walk(raw, 0)
+              if (!disposed) setOutline(items)
+            }
+          } catch {
+            /* outline is optional */
+          }
+        })()
       } catch (e: any) {
         console.error(e)
         if (!disposed) {

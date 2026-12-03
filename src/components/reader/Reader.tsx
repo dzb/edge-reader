@@ -92,6 +92,71 @@ function flattenToc(items: any[], depth = 0, out: TocEntry[] = []): TocEntry[] {
   return out
 }
 
+
+function decodePath(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function normalizePath(value: string): string {
+  const parts = value.replace(/\\/g, '/').split('/')
+  const out: string[] = []
+  for (const part of parts) {
+    if (!part || part === '.') continue
+    if (part === '..') out.pop()
+    else out.push(part)
+  }
+  return out.join('/')
+}
+
+/**
+ * TOC hrefs are relative to the navigation document, which is not always next
+ * to the OPF. Resolve them to a spine href so `rendition.display` can find it.
+ */
+function resolveTocHref(book: any, href: string): string {
+  if (!href) return href
+  const [rawPath, hash] = href.split('#')
+  const decoded = decodePath(rawPath)
+  const path = book?.path
+  const packaging = book?.packaging
+  if (!path || typeof path.resolve !== 'function' || !packaging) return href
+  const opfPath: string = path.path || ''
+  const opfDir = opfPath.slice(0, opfPath.lastIndexOf('/') + 1)
+  let navDir = opfDir
+  try {
+    const navPath = packaging.navPath || packaging.ncxPath
+    if (navPath) {
+      const navAbsolute = String(path.resolve(navPath))
+      navDir = navAbsolute.slice(0, navAbsolute.lastIndexOf('/') + 1)
+    }
+  } catch {
+    navDir = opfDir
+  }
+  const candidates = new Set<string>([
+    normalizePath(navDir + decoded),
+    normalizePath(opfDir + decoded),
+    normalizePath(decoded),
+  ])
+  const items: any[] = book?.spine?.spineItems ?? []
+  for (const item of items) {
+    if (!item?.href) continue
+    let absolute = ''
+    try {
+      absolute = normalizePath(String(path.resolve(item.href)))
+    } catch {
+      continue
+    }
+    if (candidates.has(absolute)) return hash ? `${item.href}#${hash}` : item.href
+  }
+  const base = decoded.split('/').pop() ?? ''
+  const matches = items.filter((item) => (item.href || '').split('/').pop() === base)
+  if (matches.length === 1) return hash ? `${matches[0].href}#${hash}` : matches[0].href
+  return href
+}
+
 export default function Reader({ meta, onBack, onMetaChange }: Props) {
   const viewerRef = useRef<HTMLDivElement>(null)
   const preloadTimer = useRef<number | undefined>(undefined)
@@ -270,7 +335,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
         try {
           const nav = await book.loaded.navigation
-          const flat = flattenToc(nav?.toc ?? [])
+          const flat = flattenToc(nav?.toc ?? []).map((entry) => ({ ...entry, href: resolveTocHref(book, entry.href) }))
           chapterMapRef.current = new Map(flat.map((t) => [baseName(t.href), t.label]))
           setToc(flat)
         } catch {
