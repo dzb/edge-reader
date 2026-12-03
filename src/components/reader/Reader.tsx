@@ -930,6 +930,23 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     setSettings((prev) => normalizeSettings({ ...prev, ...patch }))
   }
 
+  function resetSettings() {
+    if (settingsScope === 'book') {
+      setSettingsOverride(null)
+      setSettingsScope('global')
+      setSettings(normalizeSettings(globalSettings.epub))
+      setToast('已恢复为全局设置')
+      return
+    }
+    const epub = normalizeSettings(DEFAULT_SETTINGS)
+    setGlobalSettings((prev) => {
+      void saveGlobalSettings({ ...prev, epub }).catch(() => {})
+      return { ...prev, epub }
+    })
+    setSettings(epub)
+    setToast('已恢复默认设置')
+  }
+
   function changeSettingsScope(next: 'global' | 'book') {
     if (next === settingsScope) return
     if (next === 'book') {
@@ -1418,6 +1435,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
               scope={settingsScope}
               onScopeChange={changeSettingsScope}
               onChange={updateSettings}
+              onReset={resetSettings}
               onClose={() => setPanel(null)}
             />
           )}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import 'pdfjs-dist/web/pdf_viewer.css'
 import type { BookMeta, InkStroke, PdfBookmark, PdfHighlight, PdfState } from '../../types'
 import { EMPTY_BOOK_STATE } from '../../types'
-import { getBookFile, getBookState, saveBookState } from '../../lib/db'
+import { getBookFile, getBookState, loadGlobalSettings, saveBookState } from '../../lib/db'
 import { openPdf, pageText, type PDFDocument, type PDFTask } from '../../lib/pdf'
 import { PALETTES, paletteVars } from '../../lib/theme'
 import { clamp, debounce, pct, relTime, uid } from '../../lib/util'
@@ -292,6 +292,20 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
         if (pdfState.scale) setScale(pdfState.scale)
         if (pdfState.spread) setSpread(pdfState.spread)
         if (pdfState.mode) setMode(pdfState.mode)
+        if (!stored.pdf) {
+          // New document: fall back to the global view defaults (double page,
+          // fit page) so the first open always shows whole pages.
+          try {
+            const global = await loadGlobalSettings()
+            if (global?.pdf) {
+              setMode(global.pdf.mode)
+              setSpread(global.pdf.spread)
+              setFit(global.pdf.fit)
+            }
+          } catch {
+            /* keep built-in defaults */
+          }
+        }
 
         const { doc: d, task } = await openPdf(file)
         if (disposed) {

@@ -7,10 +7,11 @@ interface Props {
   scope: 'global' | 'book'
   onScopeChange: (scope: 'global' | 'book') => void
   onChange: (patch: Partial<ReaderSettings>) => void
+  onReset: () => void
   onClose: () => void
 }
 
-export default function SettingsPanel({ settings, scope, onScopeChange, onChange, onClose }: Props) {
+export default function SettingsPanel({ settings, scope, onScopeChange, onChange, onReset, onClose }: Props) {
   const publisher = settings.fontSource === 'publisher'
   const readerFont = settings.fontSource === 'reader'
 
@@ -217,6 +218,12 @@ export default function SettingsPanel({ settings, scope, onScopeChange, onChange
             </label>
           </section>
         )}
+
+        <section className="setting">
+          <button className="settings-reset" onClick={onReset}>
+            {scope === 'book' ? '恢复为全局设置' : '恢复默认设置'}
+          </button>
+        </section>
 
         <p className="panel-hint">排版变化会重新分页，书签与高亮会跟随文字位置。</p>
       </div>
