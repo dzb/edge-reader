@@ -113,6 +113,8 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const [fit, setFit] = useState<'width' | 'page' | 'custom'>('page')
   const [scale, setScale] = useState(1)
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 })
+  const [zoomEditing, setZoomEditing] = useState(false)
+  const [zoomInput, setZoomInput] = useState('')
   const [sliding, setSliding] = useState(false)
   const [mode, setMode] = useState<'paged' | 'continuous'>('paged')
 
@@ -563,6 +565,13 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   )
 
   // --------------------------------------------------------------- zooming
+  function applyZoomInput() {
+    const value = Number(zoomInput)
+    if (!Number.isFinite(value) || value <= 0) return
+    setFit('custom')
+    setScale(clamp(value / 75, 0.2, 5))
+  }
+
   function zoom(delta: 1 | -1) {
     setFit('custom')
     setSelection(null)
@@ -1097,16 +1106,26 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
                 <button className="icon-btn" onClick={() => zoom(-1)} title={`缩小 (${shortcutLabel('-')})`} aria-label="缩小">
                   <Icon name="zoom-out" size={18} />
                 </button>
-                <button
-                  className="pdf-zoom-value"
-                  onClick={() => {
-                    setFit('custom')
-                    setScale(4 / 3)
+                <input
+                  className="pdf-zoom-input"
+                  value={zoomEditing ? zoomInput : `${Math.round(scale * 75)}%`}
+                  inputMode="numeric"
+                  aria-label="缩放百分比"
+                  title="输入百分比后回车；100% 为实际大小"
+                  onFocus={(event) => {
+                    setZoomEditing(true)
+                    setZoomInput(String(Math.round(scale * 75)))
+                    event.currentTarget.select()
                   }}
-                  title="实际大小"
-                >
-                  {Math.round(scale * 75)}%
-                </button>
+                  onChange={(event) => setZoomInput(event.target.value.replace(/[^\d]/g, ''))}
+                  onBlur={() => {
+                    applyZoomInput()
+                    setZoomEditing(false)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur()
+                  }}
+                />
                 <button className="icon-btn" onClick={() => zoom(1)} title={`放大 (${shortcutLabel('+')})`} aria-label="放大">
                   <Icon name="zoom-in" size={18} />
                 </button>

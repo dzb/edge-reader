@@ -381,3 +381,26 @@
 .pdf-reader:has(.ink-toolbar) .read-bar {
   bottom: 92px;
 }
+
+
+.pdf-zoom-input {
+  width: 54px;
+  padding: 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+}
+
+.pdf-zoom-input:hover {
+  border-color: var(--line);
+}
+
+.pdf-zoom-input:focus {
+  border-color: var(--accent);
+  background: var(--page);
+}
