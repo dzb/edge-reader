@@ -1,7 +1,7 @@
 {
   "name": "edge-reader",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "description": "A faithful recreation of the Classic Microsoft Edge (EdgeHTML) EPUB/PDF/TXT reading experience.",
   "scripts": {

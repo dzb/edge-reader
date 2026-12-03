@@ -734,6 +734,20 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     setPanel(null)
     setSearchQuery(searchInput)
     goToPage(hit.page)
+    // The target page renders asynchronously; wait for its text layer, then
+    // bring the matching line into view and flash it.
+    let attempts = 0
+    const reveal = () => {
+      const span = document.querySelector<HTMLElement>(`.pdf-page[data-page="${hit.page}"] .pdf-hit`)
+      if (!span) {
+        if (attempts++ < 12) window.setTimeout(reveal, 180)
+        return
+      }
+      if (mode === 'continuous') span.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      span.classList.add('pdf-hit-active')
+      window.setTimeout(() => span.classList.remove('pdf-hit-active'), 1600)
+    }
+    window.setTimeout(reveal, 220)
   }
 
   // -------------------------------------------------------------- read aloud
