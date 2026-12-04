@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../Icon'
+import { MODIFIER } from '../../lib/platform'
 
 interface Props {
   quote: string
@@ -79,7 +80,7 @@ export default function NoteEditor({ quote, color, note, colors, hasNote, onSave
 
       <div className="note-editor-hint">
         <span>{draft.length}/20000</span>
-        <span>⌘ + Enter 保存</span>
+        <span>{MODIFIER} + Enter 保存</span>
       </div>
 
       <div className="note-editor-actions">
