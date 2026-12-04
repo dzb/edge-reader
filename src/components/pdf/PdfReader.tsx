@@ -6,15 +6,16 @@ import { getBookFile, getBookState, loadGlobalSettings, saveBookState } from '..
 import { openPdf, pageText, type PDFDocument, type PDFTask } from '../../lib/pdf'
 import { PALETTES, paletteVars } from '../../lib/theme'
 import { clamp, debounce, pct, relTime, uid } from '../../lib/util'
+import { HIGHLIGHT_COLORS, PEN_COLORS, modernizeHighlightColor } from '../../lib/colors'
 import { shortcutLabel } from '../../lib/platform'
 import { toggleFullscreen as toggleNativeFullscreen } from '../../lib/fullscreen'
 import { Icon } from '../Icon'
 import InkToolbar, { type InkTool } from '../reader/InkToolbar'
 import ReadAloudBar from '../reader/ReadAloudBar'
 import SelectionToolbar from '../reader/SelectionToolbar'
+import NotesPanel from '../reader/NotesPanel'
 import PdfPageView, { type PdfSelection } from './PdfPageView'
 
-const HIGHLIGHT_COLORS = ['#f6c344', '#8fd694', '#8ec5ff', '#ff9db1']
 const PAGE_GAP = 18
 const STAGE_PAD = 28
 const EMPTY_INK: InkStroke[] = []
@@ -53,6 +54,10 @@ function normalizePdfState(raw: unknown): PdfState {
           highlight.rects.every((rect) => !!rect && isNumber(rect.x) && isNumber(rect.y) && isNumber(rect.w) && isNumber(rect.h)),
       )
     : []
+  const upgradedHighlights = highlights.map((highlight) => ({
+    ...highlight,
+    color: modernizeHighlightColor(highlight.color),
+  }))
   const bookmarks = Array.isArray(source.bookmarks)
     ? source.bookmarks.filter(
         (bookmark): bookmark is PdfBookmark =>
@@ -66,7 +71,7 @@ function normalizePdfState(raw: unknown): PdfState {
     spread: source.spread === 'single' ? 'single' : 'double',
     mode: source.mode === 'continuous' ? 'continuous' : 'paged',
     ink,
-    highlights,
+    highlights: upgradedHighlights,
     bookmarks,
   }
 }
@@ -99,6 +104,8 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const taskRef = useRef<PDFTask | null>(null)
   const textCache = useRef<Map<number, string>>(new Map())
   const pageInputFocused = useRef(false)
+  const selectingRef = useRef(false)
+  const syncPageRef = useRef<() => void>(() => {})
   const metaChangeRef = useRef(onMetaChange)
   metaChangeRef.current = onMetaChange
 
@@ -125,10 +132,11 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const [bookmarks, setBookmarks] = useState<PdfBookmark[]>([])
   const [inkActive, setInkActive] = useState(false)
   const [inkTool, setInkTool] = useState<InkTool>('pen')
-  const [inkColor, setInkColor] = useState('#c62828')
+  const [inkColor, setInkColor] = useState(PEN_COLORS[1])
   const [inkWidth, setInkWidth] = useState(2.2)
 
   const [panel, setPanel] = useState<null | 'outline' | 'search' | 'notes'>(null)
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [outline, setOutline] = useState<OutlineItem[]>([])
   const [outlineTab, setOutlineTab] = useState<'toc' | 'marks'>('toc')
   const [selection, setSelection] = useState<PdfSelection | null>(null)
@@ -278,6 +286,10 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     const t = window.setTimeout(() => setToast(null), 2600)
     return () => window.clearTimeout(t)
   }, [toast])
+
+  useEffect(() => {
+    if (panel !== 'notes') setEditingNoteId(null)
+  }, [panel])
 
   // --------------------------------------------------------------- document
   useEffect(() => {
@@ -456,8 +468,46 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     stage.scrollTop = Math.max(0, top - 12)
   }, [])
 
+  const syncContinuousPage = useCallback(() => {
+    if (mode !== 'continuous') return
+    const stage = stageRef.current
+    if (!stage) return
+    const anchor = stage.scrollTop + stage.clientHeight * 0.35
+    let idx = 0
+    for (let i = 0; i < contRefs.current.length; i++) {
+      const el = contRefs.current[i]
+      if (!el) continue
+      const top = el.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop
+      if (top <= anchor) idx = i
+    }
+    const next = idx + 1
+    if (next !== page) setPage(next)
+    if (!pageInputFocused.current) setPageInput(String(next))
+  }, [mode, page])
+  syncPageRef.current = syncContinuousPage
+
+  useEffect(() => {
+    const endSelection = () => {
+      selectingRef.current = false
+      requestAnimationFrame(() => syncPageRef.current())
+    }
+    window.addEventListener('mouseup', endSelection)
+    window.addEventListener('pointerup', endSelection)
+    return () => {
+      window.removeEventListener('mouseup', endSelection)
+      window.removeEventListener('pointerup', endSelection)
+    }
+  }, [])
+
   const onStageScroll = useCallback(() => {
     if (mode !== 'continuous') return
+    // Do not update page/visible-page state while the user is dragging a text
+    // selection. A vertical drag can auto-scroll the stage; changing page state
+    // here re-renders page shells under the selection and causes flashing.
+    if (selectingRef.current) {
+      if (selection) setSelection(null)
+      return
+    }
     if (selection) {
       setSelection(null)
       window.getSelection()?.removeAllRanges()
@@ -465,25 +515,9 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     if (scrollRaf.current) return
     scrollRaf.current = requestAnimationFrame(() => {
       scrollRaf.current = 0
-      const stage = stageRef.current
-      if (!stage) return
-      const anchor = stage.scrollTop + stage.clientHeight * 0.35
-      let idx = 0
-      for (let i = 0; i < contRefs.current.length; i++) {
-        const el = contRefs.current[i]
-        if (!el) continue
-        const top = el.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop
-        if (top <= anchor) idx = i
-      }
-      const next = idx + 1
-      if (next !== page) {
-        setPage(next)
-        setSelection(null)
-        window.getSelection()?.removeAllRanges()
-      }
-      if (!pageInputFocused.current) setPageInput(String(next))
+      syncContinuousPage()
     })
-  }, [mode, page, selection])
+  }, [mode, selection, syncContinuousPage])
 
   // Switching views should keep the reader on the same page.
   useEffect(() => {
@@ -708,6 +742,25 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
     setToast('已高亮所选文字')
   }
 
+  function saveHighlightNote(id: string, note: string, color: string) {
+    setHighlights((prev) =>
+      prev.map((highlight) =>
+        highlight.id === id
+          ? { ...highlight, color, note: note || undefined, noteUpdatedAt: Date.now() }
+          : highlight,
+      ),
+    )
+    setToast(note ? '笔记已保存' : '已保存高亮')
+  }
+
+  function openNote(id: string) {
+    setSelection(null)
+    window.getSelection()?.removeAllRanges()
+    setInkActive(false)
+    setEditingNoteId(id)
+    setPanel('notes')
+  }
+
   async function copySelection() {
     if (!selection) return
     try {
@@ -720,6 +773,7 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   }
 
   function removeHighlight(id: string) {
+    setEditingNoteId((current) => (current === id ? null : current))
     setHighlights((prev) => prev.filter((h) => h.id !== id))
   }
 
@@ -1035,6 +1089,19 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
   const pageHeight = displaySize(0).h * scale
   const trackWidth = viewWidth * views.length
   const inkCount = ink[page]?.length ?? 0
+  const noteItems = useMemo(
+    () =>
+      highlights.map((highlight) => ({
+        id: highlight.id,
+        quote: highlight.text,
+        color: highlight.color,
+        note: highlight.note,
+        meta: `第 ${highlight.page} 页 · ${relTime(highlight.createdAt)}`,
+        createdAt: highlight.createdAt,
+        updatedAt: highlight.noteUpdatedAt,
+      })),
+    [highlights],
+  )
 
   const renderPageShell = (
     pageNumber: number,
@@ -1066,10 +1133,17 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
             inkWidth={inkWidth}
             strokes={ink[pageNumber] ?? EMPTY_INK}
             highlights={highlights.filter((h) => h.page === pageNumber)}
+            selected={selection?.page === pageNumber ? selection : null}
             searchQuery={searchQuery}
             ttsText={ttsText}
             onInkCommit={commitInk}
             onSelect={(sel) => setSelection(sel)}
+            onSelectingChange={(active) => {
+              selectingRef.current = active
+              if (active) setSelection(null)
+              else requestAnimationFrame(() => syncPageRef.current())
+            }}
+            onNote={openNote}
             onVisiblePage={() => {}}
           />
         ) : (
@@ -1291,9 +1365,17 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
               </button>
               <button
                 className={`icon-btn ${panel === 'notes' ? 'on' : ''}`}
-                onClick={() => setPanel((p) => (p === 'notes' ? null : 'notes'))}
-                title="高亮"
-                aria-label="高亮"
+                onClick={() => {
+                  if (panel === 'notes') {
+                    setPanel(null)
+                    setEditingNoteId(null)
+                  } else {
+                    setEditingNoteId(null)
+                    setPanel('notes')
+                  }
+                }}
+                title="阅读笔记"
+                aria-label="阅读笔记"
               >
                 <Icon name="note" />
               </button>
@@ -1502,49 +1584,27 @@ export default function PdfReader({ meta, onBack, onMetaChange }: Props) {
           )}
 
           {panel === 'notes' && (
-            <aside className="panel right pdf-panel" onClick={(e) => e.stopPropagation()}>
-              <div className="panel-head">
-                <h2>高亮</h2>
-                <button className="icon-btn" onClick={() => setPanel(null)} aria-label="关闭">
-                  <Icon name="close" size={18} />
-                </button>
-              </div>
-              <div className="panel-body">
-                {highlights.length ? (
-                  <ul className="note-list">
-                    {highlights.map((h) => (
-                      <li key={h.id}>
-                        <button
-                          className="note-main"
-                          onClick={() => {
-                            setPanel(null)
-                            goToPage(h.page)
-                          }}
-                        >
-                          <span className="note-title hl" style={{ borderColor: h.color }}>
-                            <i style={{ background: h.color }} />
-                            {h.text.slice(0, 90)}
-                            {h.text.length > 90 ? '…' : ''}
-                          </span>
-                          <span className="note-sub">
-                            第 {h.page} 页 · {relTime(h.createdAt)}
-                          </span>
-                        </button>
-                        <button
-                          className="icon-btn tiny note-del"
-                          onClick={() => removeHighlight(h.id)}
-                          aria-label="删除高亮"
-                        >
-                          <Icon name="trash" size={14} />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="panel-empty">选中正文文字后，用浮出的荧光笔标记重点。</p>
-                )}
-              </div>
-            </aside>
+            <NotesPanel
+              className="pdf-panel"
+              items={noteItems}
+              colors={HIGHLIGHT_COLORS}
+              editingId={editingNoteId}
+              initialTab={highlights.some((highlight) => highlight.note?.trim()) ? 'notes' : 'highlights'}
+              emptyHint="选中 PDF 文字后，点击颜色即可高亮；高亮末尾的笔记图标可以写下自己的理解与感悟。"
+              onJump={(id) => {
+                const highlight = highlights.find((item) => item.id === id)
+                if (!highlight) return
+                setPanel(null)
+                goToPage(highlight.page)
+              }}
+              onEdit={setEditingNoteId}
+              onSave={saveHighlightNote}
+              onDelete={removeHighlight}
+              onClose={() => {
+                setPanel(null)
+                setEditingNoteId(null)
+              }}
+            />
           )}
 
           {selection && (

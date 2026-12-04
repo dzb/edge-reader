@@ -14,7 +14,8 @@ import type {
 import { EMPTY_BOOK_STATE, DEFAULT_SETTINGS, DEFAULT_GLOBAL_SETTINGS } from '../../types'
 import { getBookFile, getBookState, loadGlobalSettings, saveBookState, saveGlobalSettings } from '../../lib/db'
 import { MEASURES, PALETTES, FONT_STACKS, installContentStyles, paletteVars } from '../../lib/theme'
-import { clamp, debounce, normalizeHref, pct, uid } from '../../lib/util'
+import { clamp, debounce, normalizeHref, pct, relTime, uid } from '../../lib/util'
+import { HIGHLIGHT_COLORS, PEN_COLORS, modernizeHighlightColor } from '../../lib/colors'
 import { shortcutLabel } from '../../lib/platform'
 import { toggleFullscreen as toggleNativeFullscreen } from '../../lib/fullscreen'
 import { animatePageScroll, fadePageContent, prefersReducedMotion } from '../../lib/pageTransition'
@@ -69,13 +70,22 @@ interface SelectionInfo {
   height: number
 }
 
+interface ReaderNotePin {
+  id: string
+  x: number
+  y: number
+  hasNote: boolean
+  doc: Document
+  /** Rect coordinates in the chapter iframe viewport, for hover hit-testing. */
+  rects: { left: number; top: number; right: number; bottom: number }[]
+}
+
 interface Props {
   meta: BookMeta
   onBack: () => void
   onMetaChange: (patch: Partial<BookMeta>) => void
 }
 
-const HIGHLIGHT_COLORS = ['#f6c344', '#8fd694', '#8ec5ff', '#ff9db1']
 
 function baseName(href: string): string {
   const clean = normalizeHref(href).replace(/^\.\//, '')
@@ -202,12 +212,23 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   const [inkActive, setInkActive] = useState(false)
   inkActiveRef.current = inkActive
   const [inkTool, setInkTool] = useState<InkTool>('pen')
-  const [inkColor, setInkColor] = useState('#1b1b1b')
+  const [inkColor, setInkColor] = useState(PEN_COLORS[0])
   const [inkWidth, setInkWidth] = useState(2.2)
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([])
   const bookmarksRef = useRef(bookmarks)
   bookmarksRef.current = bookmarks
   const [highlights, setHighlights] = useState<Highlight[]>([])
+  const highlightsRef = useRef<Highlight[]>(highlights)
+  highlightsRef.current = highlights
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
+  const [notePins, setNotePins] = useState<ReaderNotePin[]>([])
+  const notePinsRef = useRef<ReaderNotePin[]>([])
+  const [hoveredNoteId, setHoveredNoteId] = useState<string | null>(null)
+  const hoveredNoteIdRef = useRef<string | null>(null)
+  const noteHoverTimer = useRef<number | undefined>(undefined)
+  const notePinRaf = useRef(0)
+  const syncNotePinsRef = useRef<() => void>(() => {})
+  const scheduleNotePinsRef = useRef<() => void>(() => {})
   const [ink, setInk] = useState<Record<string, InkStroke[]>>({})
   const inkRef = useRef(ink)
   inkRef.current = ink
@@ -245,6 +266,109 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   )
   const ttsRef = useRef(tts)
   ttsRef.current = tts
+
+  function setNoteHover(id: string | null) {
+    if (hoveredNoteIdRef.current === id) return
+    hoveredNoteIdRef.current = id
+    setHoveredNoteId(id)
+  }
+
+  function cancelNoteHoverClear() {
+    window.clearTimeout(noteHoverTimer.current)
+  }
+
+  function scheduleNoteHoverClear() {
+    window.clearTimeout(noteHoverTimer.current)
+    noteHoverTimer.current = window.setTimeout(() => setNoteHover(null), 180)
+  }
+
+  const syncNotePins = useCallback(() => {
+    const rendition = renditionRef.current
+    const viewer = viewerRef.current
+    const wrap = viewer?.parentElement
+    if (!rendition || !viewer || !wrap) {
+      notePinsRef.current = []
+      setNotePins([])
+      return
+    }
+    const wrapRect = wrap.getBoundingClientRect()
+    const next: ReaderNotePin[] = []
+    for (const highlight of highlightsRef.current) {
+      let range: Range | undefined
+      try {
+        range = rendition.getRange(highlight.cfi)
+      } catch {
+        range = undefined
+      }
+      if (!range) continue
+      const doc = range.startContainer?.ownerDocument as Document | undefined
+      const frame = doc?.defaultView?.frameElement as HTMLElement | null
+      if (!doc || !frame) continue
+      const frameRect = frame.getBoundingClientRect()
+      const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 1 && rect.height > 1)
+      if (!rects.length) continue
+      const visible = rects
+        .map((rect) => ({
+          left: frameRect.left - wrapRect.left + rect.left,
+          top: frameRect.top - wrapRect.top + rect.top,
+          right: frameRect.left - wrapRect.left + rect.right,
+          bottom: frameRect.top - wrapRect.top + rect.bottom,
+        }))
+        .filter(
+          (rect) =>
+            rect.right > 0 &&
+            rect.left < wrapRect.width &&
+            rect.bottom > 0 &&
+            rect.top < wrapRect.height,
+        )
+      if (!visible.length) continue
+      const last = visible[visible.length - 1]
+      next.push({
+        id: highlight.id,
+        x: clamp(last.right + 7, 10, Math.max(10, wrapRect.width - 10)),
+        y: clamp(last.top + (last.bottom - last.top) / 2, 10, Math.max(10, wrapRect.height - 10)),
+        hasNote: !!highlight.note?.trim(),
+        doc,
+        rects: rects.map((rect) => ({
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+        })),
+      })
+    }
+    notePinsRef.current = next
+    setNotePins(next)
+    if (hoveredNoteIdRef.current && !next.some((pin) => pin.id === hoveredNoteIdRef.current)) {
+      setNoteHover(null)
+    }
+  }, [])
+
+  const scheduleNotePins = useCallback(() => {
+    if (notePinRaf.current) return
+    notePinRaf.current = requestAnimationFrame(() => {
+      notePinRaf.current = 0
+      syncNotePinsRef.current()
+    })
+  }, [])
+
+  syncNotePinsRef.current = syncNotePins
+  scheduleNotePinsRef.current = scheduleNotePins
+
+  useEffect(() => {
+    scheduleNotePins()
+  }, [highlights, loc.cfi, settings.fontSize, settings.lineHeight, settings.font, settings.measure, settings.spread, viewportWidth, scheduleNotePins])
+
+  useEffect(() => {
+    return () => {
+      cancelAnimationFrame(notePinRaf.current)
+      window.clearTimeout(noteHoverTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (panel !== 'notes') setEditingNoteId(null)
+  }, [panel])
 
   const lastStateRef = useRef<BookState | null>(null)
   const stateLoadedRef = useRef(false)
@@ -299,6 +423,8 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   // ---------------------------------------------------------------- boot ----
   useEffect(() => {
     let disposed = false
+    let scrollContainer: HTMLElement | undefined
+    const onNoteScroll = () => scheduleNotePinsRef.current()
     const viewer = viewerRef.current
     if (!viewer) return
 
@@ -325,7 +451,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
         setSettings(s)
         settingsRef.current = s
         const marks = Array.isArray(st.bookmarks) ? st.bookmarks : []
-        const notes = Array.isArray(st.highlights) ? st.highlights : []
+        const notes = Array.isArray(st.highlights)
+          ? st.highlights.map((highlight: any) => ({ ...highlight, color: modernizeHighlightColor(String(highlight.color ?? '')) }))
+          : []
         const strokes = st.ink && typeof st.ink === 'object' ? st.ink : {}
         setBookmarks(marks)
         setHighlights(notes)
@@ -373,9 +501,15 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           spread: bootSingle ? 'none' : 'auto',
           minSpreadWidth: MIN_SPREAD_WIDTH,
           gap: 96,
-          allowScriptedContent: false,
+          // WKWebView will not run parent-installed iframe interaction
+          // listeners with only allow-same-origin. Allow scripts so text
+          // selection, note-icon hover and link handling work, while the
+          // injected CSP still blocks all scripts bundled in the EPUB.
+          allowScriptedContent: true,
         })
         renditionRef.current = rendition
+        scrollContainer = rendition.manager?.container as HTMLElement | undefined
+        scrollContainer?.addEventListener('scroll', onNoteScroll, { passive: true })
 
         const applyStyles = () => {
           const current = settingsRef.current
@@ -486,6 +620,35 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           doc.addEventListener('pointerdown', notify, true)
           doc.addEventListener('pointermove', notify, { capture: true, passive: true })
           doc.addEventListener('wheel', notify, { capture: true, passive: true })
+
+          // A highlight's note icon lives in the parent overlay so it can sit
+          // outside the paginated iframe. Hit-test pointer movement here to
+          // reveal that icon only while the corresponding highlight is hovered.
+          const handleNoteHover = (event: PointerEvent | MouseEvent) => {
+            const hovered = notePinsRef.current.find(
+              (pin) =>
+                pin.doc === doc &&
+                pin.rects.some(
+                  (rect) =>
+                    event.clientX >= rect.left &&
+                    event.clientX <= rect.right &&
+                    event.clientY >= rect.top &&
+                    event.clientY <= rect.bottom,
+                ),
+            )
+            if (hovered) {
+              cancelNoteHoverClear()
+              setNoteHover(hovered.id)
+            } else {
+              scheduleNoteHoverClear()
+            }
+          }
+          doc.addEventListener('pointermove', handleNoteHover, { passive: true })
+          // Older WebKit builds do not emit pointer events inside the epub iframe.
+          doc.addEventListener('mousemove', handleNoteHover, { passive: true })
+          doc.addEventListener('pointerleave', scheduleNoteHoverClear)
+          doc.addEventListener('mouseleave', scheduleNoteHoverClear)
+
           doc.addEventListener(
             'keydown',
             (event: KeyboardEvent) => {
@@ -556,7 +719,8 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           locRef.current = next
           setLoc(next)
           setSelection(null)
-            ttsRef.current.handleRelocated()
+          scheduleNotePinsRef.current()
+          ttsRef.current.handleRelocated()
           window.clearTimeout(preloadTimer.current)
           preloadTimer.current = window.setTimeout(() => preloadRef.current(), 260)
         }
@@ -585,6 +749,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
         rendition.on('selected', handleSelected)
         rendition.on('rendered', () => {
           applyStyles()
+          scheduleNotePinsRef.current()
         })
 
         try {
@@ -601,7 +766,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           try {
             rendition.annotations.highlight(h.cfi, {}, undefined, 'er-hl', {
               fill: h.color,
-              'fill-opacity': '0.42',
+              'fill-opacity': '0.24',
               'mix-blend-mode': 'multiply',
             })
           } catch {
@@ -609,6 +774,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           }
         }
 
+        scheduleNotePinsRef.current()
         bootedRef.current = true
         setBooted(true)
 
@@ -638,6 +804,11 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
 
     return () => {
       disposed = true
+      try {
+        scrollContainer?.removeEventListener('scroll', onNoteScroll)
+      } catch {
+        /* ignore */
+      }
       try {
         bookRef.current?.destroy()
       } catch {
@@ -1023,7 +1194,7 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     try {
       rendition.annotations.highlight(highlight.cfi, {}, undefined, 'er-hl', {
         fill: highlight.color,
-        'fill-opacity': '0.42',
+        'fill-opacity': '0.24',
         'mix-blend-mode': 'multiply',
       })
     } catch {
@@ -1044,7 +1215,32 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     } catch {
       /* ignore */
     }
+    setEditingNoteId((current) => (current === id ? null : current))
     setHighlights((prev) => prev.filter((h) => h.id !== id))
+  }
+
+  function saveHighlightNote(id: string, note: string, color: string) {
+    setHighlights((prev) =>
+      prev.map((highlight) =>
+        highlight.id === id
+          ? {
+              ...highlight,
+              color,
+              note: note || undefined,
+              noteUpdatedAt: Date.now(),
+            }
+          : highlight,
+      ),
+    )
+    setToast(note ? '笔记已保存' : '已保存高亮')
+  }
+
+  function openNote(id: string) {
+    setSelection(null)
+    window.getSelection()?.removeAllRanges()
+    setInkActive(false)
+    setEditingNoteId(id)
+    setPanel('notes')
   }
 
   function removeBookmark(id: string) {
@@ -1254,6 +1450,40 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     return out.length ? out : EMPTY_STROKES
   }, [ink, pageKey, inkProjection])
 
+  const noteItems = useMemo(
+    () =>
+      highlights.map((highlight) => ({
+        id: highlight.id,
+        quote: highlight.text,
+        color: highlight.color,
+        note: highlight.note,
+        meta: relTime(highlight.createdAt),
+        createdAt: highlight.createdAt,
+        updatedAt: highlight.noteUpdatedAt,
+      })),
+    [highlights],
+  )
+
+  const bookmarkItems = useMemo(
+    () =>
+      bookmarks.map((bookmark) => ({
+        id: bookmark.id,
+        title: bookmark.chapter || '当前位置',
+        meta: `${bookmark.label} · ${pct(bookmark.percent)}`,
+      })),
+    [bookmarks],
+  )
+
+  function jumpToNoteItem(id: string) {
+    const highlight = highlights.find((item) => item.id === id)
+    if (highlight) {
+      jumpTo(highlight.cfi)
+      return
+    }
+    const bookmark = bookmarks.find((item) => item.id === id)
+    if (bookmark) jumpTo(bookmark.cfi)
+  }
+
   function commitStrokes(strokes: InkStroke[]) {
     if (!pageKey) return
     const prepared = strokes.map((stroke) => {
@@ -1312,9 +1542,17 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
               </button>
               <button
                 className={`icon-btn ${panel === 'notes' ? 'on' : ''}`}
-                onClick={() => setPanel((p) => (p === 'notes' ? null : 'notes'))}
-                title="书签与高亮"
-                aria-label="书签与高亮"
+                onClick={() => {
+                  if (panel === 'notes') {
+                    setPanel(null)
+                    setEditingNoteId(null)
+                  } else {
+                    setEditingNoteId(null)
+                    setPanel('notes')
+                  }
+                }}
+                title="阅读笔记"
+                aria-label="阅读笔记"
               >
                 <Icon name="note" />
               </button>
@@ -1377,6 +1615,33 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
                     width={inkWidth}
                     onCommit={commitStrokes}
                   />
+                  <div className="reader-note-pins">
+                    {notePins.map((pin) => {
+                      const visible = pin.hasNote || hoveredNoteId === pin.id
+                      return (
+                        <button
+                          key={pin.id}
+                          className={`reader-note-pin ${pin.hasNote ? 'has-note' : ''} ${visible ? 'visible' : ''}`}
+                          style={{ left: pin.x, top: pin.y }}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseEnter={() => {
+                            cancelNoteHoverClear()
+                            setNoteHover(pin.id)
+                          }}
+                          onMouseLeave={scheduleNoteHoverClear}
+                          onClick={(event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            openNote(pin.id)
+                          }}
+                          title={pin.hasNote ? '编辑笔记' : '添加笔记'}
+                          aria-label={pin.hasNote ? '编辑笔记' : '添加笔记'}
+                        >
+                          <Icon name="note" size={11} />
+                        </button>
+                      )
+                    })}
+                  </div>
                   {selection && (
                     <SelectionToolbar
                       selection={selection}
@@ -1452,12 +1717,21 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           )}
           {panel === 'notes' && (
             <NotesPanel
-              bookmarks={bookmarks}
-              highlights={highlights}
-              onJump={(cfi) => jumpTo(cfi)}
+              bookmarks={bookmarkItems}
+              items={noteItems}
+              colors={HIGHLIGHT_COLORS}
+              editingId={editingNoteId}
+              initialTab={highlights.some((highlight) => highlight.note?.trim()) ? 'notes' : 'highlights'}
+              emptyHint="选中正文里的文字，点击颜色即可高亮；高亮末尾的笔记图标可以写下自己的理解与感悟。"
+              onJump={jumpToNoteItem}
+              onEdit={setEditingNoteId}
+              onSave={saveHighlightNote}
+              onDelete={removeHighlight}
               onDeleteBookmark={removeBookmark}
-              onDeleteHighlight={removeHighlight}
-              onClose={() => setPanel(null)}
+              onClose={() => {
+                setPanel(null)
+                setEditingNoteId(null)
+              }}
             />
           )}
 

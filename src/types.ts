@@ -59,6 +59,9 @@ export interface Highlight {
   text: string
   color: string
   createdAt: number
+  /** Optional reader note attached to this text-range highlight. */
+  note?: string
+  noteUpdatedAt?: number
 }
 
 export interface InkBox {
@@ -95,6 +98,9 @@ export interface PdfHighlight {
   color: string
   text: string
   createdAt: number
+  /** Optional reader note attached to this text-range highlight. */
+  note?: string
+  noteUpdatedAt?: number
 }
 
 export interface PdfBookmark {

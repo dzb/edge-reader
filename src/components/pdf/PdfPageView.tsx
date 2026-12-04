@@ -3,6 +3,7 @@ import type { PDFDocument } from '../../lib/pdf'
 import { pdfjs } from '../../lib/pdf'
 import type { InkStroke, PdfHighlight, PdfRect } from '../../types'
 import InkLayer from '../reader/InkLayer'
+import { Icon } from '../Icon'
 import type { InkTool } from '../reader/InkToolbar'
 
 export interface PdfSelection {
@@ -10,6 +11,11 @@ export interface PdfSelection {
   text: string
   rects: PdfRect[]
   clientRect: { x: number; y: number; width: number; height: number }
+}
+
+interface CaretPoint {
+  node: Node
+  offset: number
 }
 
 interface Props {
@@ -25,10 +31,13 @@ interface Props {
   inkWidth: number
   strokes: InkStroke[]
   highlights: PdfHighlight[]
+  selected?: PdfSelection | null
   searchQuery: string
   ttsText: string
   onInkCommit: (page: number, strokes: InkStroke[]) => void
   onSelect: (selection: PdfSelection | null) => void
+  onSelectingChange: (active: boolean) => void
+  onNote: (id: string) => void
   onVisiblePage: (page: number) => void
 }
 
@@ -75,10 +84,13 @@ export default function PdfPageView({
   inkWidth,
   strokes,
   highlights,
+  selected,
   searchQuery,
   ttsText,
   onInkCommit,
   onSelect,
+  onSelectingChange,
+  onNote,
   onVisiblePage,
 }: Props) {
   const pageRef = useRef<HTMLDivElement>(null)
@@ -87,6 +99,10 @@ export default function PdfPageView({
   const renderedFor = useRef('')
   const renderTask = useRef<any>(null)
   const textLayerRef = useRef<any>(null)
+  const selectingRef = useRef(false)
+  const anchorRef = useRef<CaretPoint | null>(null)
+  const dragSelectionRef = useRef<PdfSelection | null>(null)
+  const [dragRects, setDragRects] = useState<PdfRect[]>([])
   const [ready, setReady] = useState(0)
 
   const key = `${scale}`
@@ -187,40 +203,176 @@ export default function PdfPageView({
   }, [pdf, pageNumber, scale, visible, key])
 
   useEffect(() => {
+    if (!selected) setDragRects([])
+  }, [selected])
+
+  useEffect(() => {
     const el = textRef.current
     if (!el || !ready) return
     markSpans(el, searchQuery, 'pdf-hit')
     markSpans(el, ttsText, 'pdf-tts')
   }, [ready, searchQuery, ttsText])
 
-  function handleMouseUp() {
-    const sel = window.getSelection()
+  function caretAtPoint(clientX: number, clientY: number): CaretPoint | null {
+    const textEl = textRef.current
+    if (!textEl) return null
+    const doc = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+    }
+    let range: Range | null = null
+    if (typeof doc.caretRangeFromPoint === 'function') {
+      range = doc.caretRangeFromPoint(clientX, clientY)
+    } else if (typeof doc.caretPositionFromPoint === 'function') {
+      const position = doc.caretPositionFromPoint(clientX, clientY)
+      if (position) {
+        range = document.createRange()
+        range.setStart(position.offsetNode, position.offset)
+        range.collapse(true)
+      }
+    }
+    if (!range || !textEl.contains(range.startContainer)) return null
+    if (range.startContainer.nodeType !== Node.TEXT_NODE) return null
+    return { node: range.startContainer, offset: range.startOffset }
+  }
+
+  function rangeBetween(anchor: CaretPoint, focus: CaretPoint): Range {
+    const range = document.createRange()
+    try {
+      range.setStart(anchor.node, anchor.offset)
+      range.setEnd(focus.node, focus.offset)
+    } catch {
+      const reversed = document.createRange()
+      reversed.setStart(focus.node, focus.offset)
+      reversed.setEnd(anchor.node, anchor.offset)
+      return reversed
+    }
+    return range
+  }
+
+  function collectSelectionRects(range: Range, pageRect: DOMRect): PdfRect[] {
+    const raw = Array.from(range.getClientRects())
+      .filter((rect) => rect.width >= 1 && rect.height >= 1)
+      .map((rect) => ({
+        x: (rect.left - pageRect.left) / pageRect.width,
+        y: (rect.top - pageRect.top) / pageRect.height,
+        w: rect.width / pageRect.width,
+        h: rect.height / pageRect.height,
+      }))
+      .filter((rect) => rect.w > 0 && rect.h > 0)
+      .sort((a, b) => a.y - b.y || a.x - b.x)
+
+    // Range#getClientRects can return several boxes for one visual line (one
+    // per PDF text run), with tiny uncovered gaps between them. Group boxes by
+    // line and merge near-adjacent intervals so the selection/highlight is one
+    // continuous band instead of a broken strip.
+    const groups: { top: number; bottom: number; rects: PdfRect[] }[] = []
+    for (const rect of raw) {
+      const bottom = rect.y + rect.h
+      let group = groups.find((candidate) => {
+        const overlap = Math.min(bottom, candidate.bottom) - Math.max(rect.y, candidate.top)
+        return overlap >= Math.min(rect.h, candidate.bottom - candidate.top) * 0.5
+      })
+      if (!group) {
+        group = { top: rect.y, bottom, rects: [] }
+        groups.push(group)
+      } else {
+        group.top = Math.min(group.top, rect.y)
+        group.bottom = Math.max(group.bottom, bottom)
+      }
+      group.rects.push(rect)
+    }
+
+    const rects: PdfRect[] = []
+    for (const group of groups) {
+      const line = group.rects.sort((a, b) => a.x - b.x)
+      const height = Math.max(0.001, group.bottom - group.top)
+      const tolerance = Math.min(0.025, Math.max(0.003, height * 1.2))
+      let current: PdfRect | null = null
+      for (const rect of line) {
+        if (!current) {
+          current = { ...rect }
+          continue
+        }
+        const currentEnd = current.x + current.w
+        if (rect.x <= currentEnd + tolerance) {
+          const end = Math.max(currentEnd, rect.x + rect.w)
+          current.w = end - current.x
+          current.y = Math.min(current.y, rect.y)
+          current.h = Math.max(current.y + current.h, rect.y + rect.h) - current.y
+        } else {
+          rects.push(current)
+          current = { ...rect }
+        }
+      }
+      if (current) rects.push(current)
+    }
+    return rects
+  }
+
+  function selectionForRange(range: Range): PdfSelection | null {
     const pageEl = pageRef.current
     const textEl = textRef.current
-    if (!sel || sel.isCollapsed || !pageEl || !textEl) return
-    const range = sel.getRangeAt(0)
-    if (!textEl.contains(range.commonAncestorContainer)) return
-    const text = sel.toString().trim()
-    if (!text) return
-    const pageRect = pageEl.getBoundingClientRect()
-    const rects: PdfRect[] = []
-    for (const r of Array.from(range.getClientRects())) {
-      if (r.width < 1 || r.height < 1) continue
-      rects.push({
-        x: (r.left - pageRect.left) / pageRect.width,
-        y: (r.top - pageRect.top) / pageRect.height,
-        w: r.width / pageRect.width,
-        h: r.height / pageRect.height,
-      })
-    }
-    if (!rects.length) return
+    if (!pageEl || !textEl || !textEl.contains(range.commonAncestorContainer)) return null
+    const text = range.toString().trim()
+    if (!text) return null
+    const rects = collectSelectionRects(range, pageEl.getBoundingClientRect())
+    if (!rects.length) return null
     const bounds = range.getBoundingClientRect()
-    onSelect({
+    return {
       page: pageNumber,
       text,
       rects,
       clientRect: { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height },
-    })
+    }
+  }
+
+  function selectionAtPoint(clientX: number, clientY: number): PdfSelection | null {
+    const anchor = anchorRef.current
+    if (!anchor) return null
+    const focus = caretAtPoint(clientX, clientY)
+    if (!focus) return null
+    return selectionForRange(rangeBetween(anchor, focus))
+  }
+
+  useEffect(() => {
+    const onMove = (event: MouseEvent) => {
+      if (!selectingRef.current) return
+      event.preventDefault()
+      const next = selectionAtPoint(event.clientX, event.clientY)
+      if (!next) return
+      dragSelectionRef.current = next
+      setDragRects(next.rects)
+    }
+    const onUp = () => {
+      if (!selectingRef.current) return
+      selectingRef.current = false
+      anchorRef.current = null
+      onSelectingChange(false)
+      setDragRects([])
+      const next = dragSelectionRef.current
+      dragSelectionRef.current = null
+      if (next) onSelect(next)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+  }, [pageNumber, onSelect, onSelectingChange])
+
+  function handleMouseDown(event: React.MouseEvent) {
+    if (event.button !== 0) return
+    onSelect(null)
+    const anchor = caretAtPoint(event.clientX, event.clientY)
+    if (!anchor) return
+    event.preventDefault()
+    anchorRef.current = anchor
+    dragSelectionRef.current = null
+    selectingRef.current = true
+    setDragRects([])
+    onSelectingChange(true)
   }
 
   return (
@@ -229,7 +381,7 @@ export default function PdfPageView({
       className={`pdf-page ${visible ? 'is-visible' : ''}`}
       style={{ width: `${width}px`, height: `${height}px` }}
       data-page={pageNumber}
-      onMouseUp={handleMouseUp}
+      onMouseDown={handleMouseDown}
     >
       <canvas ref={canvasRef} className="pdf-canvas" />
       <div className="pdf-highlights" aria-hidden="true">
@@ -250,6 +402,46 @@ export default function PdfPageView({
             ))}
           </div>
         ))}
+      </div>
+      <div className="pdf-selection-preview" aria-hidden="true">
+        {(selected?.page === pageNumber ? selected.rects : dragRects).map((rect, index) => (
+          <span
+            key={index}
+            style={{
+              left: `${rect.x * 100}%`,
+              top: `${rect.y * 100}%`,
+              width: `${rect.w * 100}%`,
+              height: `${rect.h * 100}%`,
+            }}
+          />
+        ))}
+      </div>
+      <div className="pdf-note-pins">
+        {highlights.map((h) => {
+          const last = h.rects[h.rects.length - 1]
+          if (!last) return null
+          const hasNote = !!h.note?.trim()
+          return (
+            <button
+              key={h.id}
+              className={`pdf-note-pin ${hasNote ? 'has-note' : ''}`}
+              style={{ left: `${(last.x + last.w) * 100}%`, top: `${(last.y + last.h) * 100}%` }}
+              onMouseDown={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                onNote(h.id)
+              }}
+              title={hasNote ? '编辑笔记' : '添加笔记'}
+              aria-label={hasNote ? '编辑笔记' : '添加笔记'}
+            >
+              <Icon name="note" size={11} />
+            </button>
+          )
+        })}
       </div>
       <div ref={textRef} className="textLayer" />
       <InkLayer

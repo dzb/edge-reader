@@ -1,3 +1,4 @@
+#[cfg(target_os = "windows")]
 use std::path::{Path, PathBuf};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 

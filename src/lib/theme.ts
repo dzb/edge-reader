@@ -155,7 +155,7 @@ export function contentCss(s: ReaderSettings, p: Palette): string {
   hr { border: 0; border-top: 1px solid ${p.line}; margin: 1.2em 0; }
   a { color: ${p.accent} !important; text-decoration: none; }
   sup, sub { line-height: 0; font-size: 0.75em; }
-  ::selection { background: rgba(0, 120, 215, 0.28); }
+  ::selection { background: rgba(116, 192, 252, 0.20); }
   * { -webkit-hyphens: none !important; hyphens: none !important; }
   `
 }

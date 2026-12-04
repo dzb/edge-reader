@@ -20,7 +20,7 @@ function drawStroke(ctx: CanvasRenderingContext2D, stroke: InkStroke, w: number,
   ctx.lineWidth = stroke.width
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  ctx.globalAlpha = stroke.tool === 'marker' ? 0.34 : 1
+  ctx.globalAlpha = stroke.tool === 'marker' ? 0.22 : 1
 
   if (pts.length === 2) {
     ctx.beginPath()

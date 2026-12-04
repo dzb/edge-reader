@@ -7,6 +7,11 @@
   background: var(--desk);
   color: var(--text);
   color-scheme: light;
+  /* During a vertical PDF selection drag, WebKit can extend the native
+     selection into the surrounding chrome (notably the page-status digits).
+     Keep the app shell unselectable; the PDF text layer opts back in below. */
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* --------------------------------------------------------------- top chrome */
@@ -226,10 +231,18 @@
   position: relative;
   background: #fff;
   overflow: hidden;
+  /* Keep the canvas and text layer in a stable isolated stacking context.
+     Without this WebKit can repaint the canvas while a multi-line selection is
+     being dragged over the transparent PDF.js text layer. */
+  isolation: isolate;
+  contain: layout paint;
 }
 
 .pdf-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
+  pointer-events: none;
 }
 
 .pdf-placeholder {
@@ -249,15 +262,95 @@
   pointer-events: none;
 }
 
+.pdf-hl-group {
+  position: absolute;
+  inset: 0;
+  /* Opacity belongs to the whole highlight, not to each selection rectangle.
+     Otherwise overlapping client rects multiply into dark patches. */
+  opacity: 0.24;
+  pointer-events: none;
+}
+
 .pdf-hl {
   position: absolute;
   border-radius: 1px;
-  opacity: 0.42;
-  mix-blend-mode: multiply;
+  opacity: 1;
+}
+
+.pdf-note-pins {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.pdf-note-pin {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: #0078d7;
+  color: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.28);
+  opacity: 0.2;
+  pointer-events: auto;
+  transform: translate(-50%, -50%) scale(0.9);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.pdf-note-pin.has-note,
+.pdf-note-pin:hover {
+  opacity: 0.96;
+  transform: translate(-50%, -50%) scale(1);
 }
 
 .pdf-page .textLayer {
   z-index: 3;
+}
+
+/* PDF selection is app-owned. Keep WebKit's native selection engine out of
+   the entire reader, including the PDF text layer, so it cannot paint stray
+   selection rectangles while the user drags across lines. The text layer stays
+   pointer-active and caretRangeFromPoint is used to resolve the caret. */
+.pdf-reader,
+.pdf-reader * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+.pdf-reader input,
+.pdf-reader textarea,
+.pdf-reader [contenteditable="true"] {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+
+/* Native selection is deliberately invisible: macOS WebKit repaints the
+   transparent PDF.js text layer while dragging vertically, which causes the
+   selection flash. The reader draws its own stable selection preview instead. */
+.pdf-page .textLayer::selection,
+.pdf-page .textLayer *::selection,
+.pdf-page .textLayer::-webkit-selection,
+.pdf-page .textLayer *::-webkit-selection {
+  background: transparent !important;
+  color: transparent !important;
+}
+
+.pdf-selection-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.pdf-selection-preview span {
+  position: absolute;
+  border-radius: 1px;
+  background: rgba(116, 192, 252, 0.20);
 }
 
 .pdf-page .ink-layer {
@@ -285,7 +378,7 @@
 }
 
 .textLayer .pdf-tts {
-  background: rgba(0, 120, 215, 0.24);
+  background: rgba(116, 192, 252, 0.20);
   border-radius: 2px;
 }
 

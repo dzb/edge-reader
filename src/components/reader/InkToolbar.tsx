@@ -1,8 +1,9 @@
+import { useEffect, useRef } from 'react'
 import { Icon } from '../Icon'
+import { HIGHLIGHT_COLORS, PEN_COLORS } from '../../lib/colors'
 
 export type InkTool = 'pen' | 'marker' | 'eraser'
 
-const COLORS = ['#1b1b1b', '#c62828', '#1565c0', '#2e7d32', '#f9a825']
 
 interface Props {
   tool: InkTool
@@ -18,22 +19,43 @@ interface Props {
 }
 
 export default function InkToolbar({ tool, color, width, count, onTool, onColor, onWidth, onUndo, onClear, onDone }: Props) {
+  const lastColors = useRef({ pen: PEN_COLORS[0], marker: HIGHLIGHT_COLORS[0] })
+  const palette = tool === 'marker' ? HIGHLIGHT_COLORS : PEN_COLORS
+
+  useEffect(() => {
+    if (tool === 'marker' && HIGHLIGHT_COLORS.includes(color)) lastColors.current.marker = color
+    if (tool !== 'marker' && PEN_COLORS.includes(color)) lastColors.current.pen = color
+  }, [color, tool])
+
+  function chooseTool(next: InkTool) {
+    if (next === 'eraser') {
+      onTool(next)
+      return
+    }
+    const nextPalette = next === 'marker' ? HIGHLIGHT_COLORS : PEN_COLORS
+    const remembered = next === 'marker' ? lastColors.current.marker : lastColors.current.pen
+    onTool(next)
+    if (!nextPalette.includes(color)) {
+      onColor(nextPalette.includes(remembered) ? remembered : nextPalette[0])
+    }
+  }
+
   return (
     <div className="ink-toolbar" role="toolbar" aria-label="墨迹工具">
       <div className="ink-group">
-        <button className={`ink-btn ${tool === 'pen' ? 'on' : ''}`} onClick={() => onTool('pen')} title="钢笔">
+        <button className={`ink-btn ${tool === 'pen' ? 'on' : ''}`} onClick={() => chooseTool('pen')} title="钢笔">
           <Icon name="pen" size={18} />
         </button>
-        <button className={`ink-btn ${tool === 'marker' ? 'on' : ''}`} onClick={() => onTool('marker')} title="荧光笔">
+        <button className={`ink-btn ${tool === 'marker' ? 'on' : ''}`} onClick={() => chooseTool('marker')} title="荧光笔">
           <Icon name="marker" size={18} />
         </button>
-        <button className={`ink-btn ${tool === 'eraser' ? 'on' : ''}`} onClick={() => onTool('eraser')} title="橡皮擦">
+        <button className={`ink-btn ${tool === 'eraser' ? 'on' : ''}`} onClick={() => chooseTool('eraser')} title="橡皮擦">
           <Icon name="eraser" size={18} />
         </button>
       </div>
 
       <div className="ink-group colors">
-        {COLORS.map((c) => (
+        {palette.map((c) => (
           <button
             key={c}
             className={`dot ${color === c ? 'on' : ''}`}
