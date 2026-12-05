@@ -136,6 +136,8 @@ pnpm tauri build
 
 ### macOS
 
+GitHub Release 提供 `Edge Reader_0.1.14_universal.dmg`（Universal，Apple Silicon 与 Intel 通用，ad-hoc 签名、未公证；首次启动请右键「打开」，或在「系统设置 → 隐私与安全性」中允许）。
+
 `tauri.macos.conf.json` 会把 macOS 打包目标设为 `.app` + `.dmg`，最低系统版本为 macOS 11。
 
 ```bash
