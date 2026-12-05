@@ -7,13 +7,17 @@ on:
         description: Existing release tag to build and attach the DMG to
         required: true
         default: v0.1.14
+      runner:
+        description: macOS runner label
+        required: false
+        default: macos-14
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: ${{ inputs.runner || 'macos-14' }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
