@@ -46,13 +46,16 @@ jobs:
       - name: Build universal DMG (ad-hoc signed)
         run: pnpm tauri build --target universal-apple-darwin --bundles dmg --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
 
-      - name: Verify binary and signature
+      - name: Verify the DMG contents
         run: |
           set -euo pipefail
-          APP=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
-          echo "app: $APP"
-          lipo -info "$APP/Contents/MacOS/Edge Reader"
+          DMG=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -n 1)
+          MOUNT=$(mktemp -d)
+          hdiutil attach "$DMG" -nobrowse -mountpoint "$MOUNT" >/dev/null
+          APP="$MOUNT/Edge Reader.app"
+          lipo -info "$APP/Contents/MacOS/app"
           codesign --verify --deep --strict --verbose=2 "$APP"
+          hdiutil detach "$MOUNT" >/dev/null
 
       - name: List bundles
         run: find src-tauri/target/universal-apple-darwin/release/bundle -maxdepth 3 -type f | sort
