@@ -43,8 +43,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build universal DMG
-        run: pnpm tauri build --target universal-apple-darwin --bundles dmg
+      - name: Build universal DMG (ad-hoc signed)
+        run: pnpm tauri build --target universal-apple-darwin --bundles dmg --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+
+      - name: Verify binary and signature
+        run: |
+          set -euo pipefail
+          APP=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
+          echo "app: $APP"
+          lipo -info "$APP/Contents/MacOS/Edge Reader"
+          codesign --verify --deep --strict --verbose=2 "$APP"
 
       - name: List bundles
         run: find src-tauri/target/universal-apple-darwin/release/bundle -maxdepth 3 -type f | sort
