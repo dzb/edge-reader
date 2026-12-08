@@ -470,13 +470,20 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
         // that may be embedded in the EPUB itself.
         try {
           const csp = '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'"/>'
+          // epub.js registers its resource-substitution hook (relative paths ->
+          // blob URLs) on the same serialize chain, writing the result into
+          // section.output. Base the CSP injection on section.output so we
+          // extend that result instead of clobbering it with the raw pre-hook
+          // `output` argument, which would revert every <img>/<a> to its
+          // original relative path and break all images.
           book.spine.hooks.serialize.register((output: string, section: any) => {
-            if (/<head[^>]*>/i.test(output)) {
-              section.output = output.replace(/<head([^>]*)>/i, `<head$1>${csp}`)
-            } else if (/<html[^>]*>/i.test(output)) {
-              section.output = output.replace(/<html([^>]*)>/i, `<html$1><head>${csp}</head>`)
+            const current: string = typeof section?.output === 'string' ? section.output : output
+            if (/<head[^>]*>/i.test(current)) {
+              section.output = current.replace(/<head([^>]*)>/i, `<head$1>${csp}`)
+            } else if (/<html[^>]*>/i.test(current)) {
+              section.output = current.replace(/<html([^>]*)>/i, `<html$1><head>${csp}</head>`)
             } else {
-              section.output = output
+              section.output = current
             }
           })
         } catch {
