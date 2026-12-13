@@ -142,8 +142,8 @@ jobs:
             macos)   files=( src-tauri/target/release/bundle/dmg/*.dmg ) ;;
             windows) files=( src-tauri/target/release/bundle/nsis/*-setup.exe \
                              src-tauri/target/release/bundle/portable/*.zip ) ;;
-            linux)   files=( src-tauri/target/release/bundle/deb/* \
-                             src-tauri/target/release/bundle/rpm/* ) ;;
+            linux)   files=( src-tauri/target/release/bundle/deb/*.deb \
+                             src-tauri/target/release/bundle/rpm/*.rpm ) ;;
           esac
           if [ ${#files[@]} -eq 0 ]; then
             echo "no bundles produced for ${{ matrix.os }}" >&2
