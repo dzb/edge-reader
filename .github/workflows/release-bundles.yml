@@ -11,22 +11,44 @@ on:
         description: Optional macOS runner label override
         required: false
         default: macos-15
+      platforms:
+        description: "Platforms to build (comma separated: macos, windows, linux)"
+        required: false
+        default: macos,windows,linux
 
 permissions:
   contents: write
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - name: Resolve platform matrix
+        id: set
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          MACOS_RUNNER: ${{ inputs.runner || 'macos-15' }}
+        run: |
+          set -euo pipefail
+          items=()
+          for pair in "macos:${MACOS_RUNNER}" "windows:windows-latest" "linux:ubuntu-22.04"; do
+            os="${pair%%:*}"
+            run="${pair##*:}"
+            case ",${PLATFORMS}," in
+              *",${os},"*) items+=("{\"os\":\"${os}\",\"runs-on\":\"${run}\"}") ;;
+            esac
+          done
+          matrix="{\"include\":[$(IFS=,; echo "${items[*]}")]}"
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+          echo "selected: ${matrix}"
+
   build:
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: macos
-            runs-on: ${{ inputs.runner || 'macos-15' }}
-          - os: windows
-            runs-on: windows-latest
-          - os: linux
-            runs-on: ubuntu-22.04
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runs-on }}
     steps:
       - name: Checkout release tag
@@ -69,6 +91,42 @@ jobs:
         if: matrix.os == 'windows'
         run: pnpm tauri build --bundles nsis
 
+      - name: Build Windows portable zip (green edition)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem 'src-tauri/target/release/*.exe' |
+            Where-Object { $_.Name -notlike '*-setup*' } |
+            Select-Object -First 1
+          if (-not $exe) { throw 'app exe not found in src-tauri/target/release' }
+          $ver = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+          $stage = 'src-tauri/target/release/bundle/portable'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item $exe.FullName (Join-Path $stage 'Edge Reader.exe') -Force
+          @(
+            "Edge Reader $ver (Windows x64)"
+            '================================'
+            ''
+            '1. 绿色版：解压后双击 "Edge Reader.exe" 直接运行，无需安装。'
+            "2. 安装版：运行同版本的 ""Edge Reader_${ver}_x64-setup.exe""，"
+            '   按提示安装到当前用户目录，开始菜单会出现 Edge Reader。'
+            ''
+            '系统要求'
+            '--------'
+            '- Windows 10 1809 或更高（Windows 11 已内置所需组件）'
+            '- Microsoft Edge WebView2 Runtime（Win11 自带；若提示缺失，'
+            '  安装包会自动从微软下载安装）'
+            ''
+            '说明'
+            '----'
+            '- 书籍、书签、高亮、墨迹都保存在本机 IndexedDB，不上传。'
+            '- 首次启动是空书架，把 EPUB / PDF 拖进窗口或点「导入书籍」。'
+            '- 数据目录：%LOCALAPPDATA%\com.edgereader.desktop'
+          ) | Set-Content -Path (Join-Path $stage '使用说明.txt') -Encoding utf8
+          $zip = Join-Path $stage "Edge Reader_${ver}_x64-portable.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+          Get-ChildItem $stage | Format-Table Name, Length
+
       - name: Build Linux deb + rpm
         if: matrix.os == 'linux'
         run: pnpm tauri build --bundles deb,rpm
@@ -79,13 +137,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          case "${{ matrix.os }}" in
-            macos)   GLOB='src-tauri/target/universal-apple-darwin/release/bundle/dmg/'*.dmg ;;
-            windows) GLOB='src-tauri/target/release/bundle/nsis/'*.exe ;;
-            linux)   GLOB='src-tauri/target/release/bundle/'{deb,rpm}'/'* ;;
-          esac
           shopt -s nullglob
-          files=( $GLOB )
+          case "${{ matrix.os }}" in
+            macos)   files=( src-tauri/target/release/bundle/dmg/*.dmg ) ;;
+            windows) files=( src-tauri/target/release/bundle/nsis/*-setup.exe \
+                             src-tauri/target/release/bundle/portable/*.zip ) ;;
+            linux)   files=( src-tauri/target/release/bundle/deb/* \
+                             src-tauri/target/release/bundle/rpm/* ) ;;
+          esac
           if [ ${#files[@]} -eq 0 ]; then
             echo "no bundles produced for ${{ matrix.os }}" >&2
             exit 1
