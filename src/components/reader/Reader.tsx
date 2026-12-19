@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import ePub from 'epubjs'
+import ePub, { EpubCFI } from 'epubjs'
 import type {
   BookMeta,
   Bookmark,
@@ -1387,10 +1387,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
   }, [])
 
   const projectAnchors = useCallback(async () => {
-    const book = bookRef.current
     const rendition = renditionRef.current
     const wrap = viewerRef.current?.parentElement as HTMLElement | null
-    if (!book || !rendition || !wrap) return
+    if (!rendition || !wrap) return
     const anchors = Array.from(
       new Set(
         Object.values(inkRef.current)
@@ -1408,14 +1407,29 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     const next: Record<string, { x: number; y: number; w: number; h: number }> = {}
     for (const anchor of anchors) {
       try {
-        const range = await book.getRange(anchor)
-        const doc = range.startContainer.ownerDocument
-        const content = contentsList.find((item) => item.document === doc)
+        // Resolve the stored CFI against the live iframe document. book.getRange()
+        // reads from epub.js's detached source document, which has no layout and
+        // never matches rendition.getContents(), so every stroke stayed stuck at
+        // its original anchorBox on every page.
+        const cfi = new EpubCFI(anchor)
+        const content = contentsList.find((item) => item.sectionIndex === cfi.spinePos)
         const frame = content?.window?.frameElement as HTMLElement | null
-        if (!frame) continue
+        const doc = content?.document as Document | undefined
+        if (!content || !doc || !frame) continue
+        let range = content.range(cfi) as Range | null
+        if (!range) continue
+        if (range.collapsed) {
+          // Ink anchors are point CFIs on the text block, so expand to its box.
+          const node = range.startContainer
+          const element = node.nodeType === 1 ? (node as Element) : node.parentElement
+          const block = element?.closest('p, li, blockquote, pre, td, h1, h2, h3, h4, h5, h6') ?? element
+          if (!block) continue
+          range = doc.createRange()
+          range.selectNodeContents(block)
+        }
         const frameRect = frame.getBoundingClientRect()
         const rect = range.getBoundingClientRect()
-        if (!rect.width || !rect.height) continue
+        if (!rect.width || !rect.height || rect.width > wrapRect.width * 1.6) continue
         next[anchor] = {
           x: (frameRect.left + rect.left - wrapRect.left) / wrapRect.width,
           y: (frameRect.top + rect.top - wrapRect.top) / wrapRect.height,
@@ -1443,8 +1457,10 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           if (key === pageKey) out.push(stroke)
           continue
         }
-        const box = inkProjection[stroke.anchor] ?? stroke.anchorBox
         const old = stroke.anchorBox
+        // Without a live projection, only fall back on the page the stroke was
+        // drawn on; otherwise strokes from other sections would reappear on every page.
+        const box = inkProjection[stroke.anchor] ?? (key === pageKey ? old : undefined)
         if (!box || !old.w || !old.h) continue
         const points = stroke.points.map((value, index) =>
           index % 2 === 0
