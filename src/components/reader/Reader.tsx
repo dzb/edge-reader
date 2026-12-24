@@ -1487,24 +1487,9 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
     [highlights],
   )
 
-  const bookmarkItems = useMemo(
-    () =>
-      bookmarks.map((bookmark) => ({
-        id: bookmark.id,
-        title: bookmark.chapter || '当前位置',
-        meta: `${bookmark.label} · ${pct(bookmark.percent)}`,
-      })),
-    [bookmarks],
-  )
-
   function jumpToNoteItem(id: string) {
     const highlight = highlights.find((item) => item.id === id)
-    if (highlight) {
-      jumpTo(highlight.cfi)
-      return
-    }
-    const bookmark = bookmarks.find((item) => item.id === id)
-    if (bookmark) jumpTo(bookmark.cfi)
+    if (highlight) jumpTo(highlight.cfi)
   }
 
   function commitStrokes(strokes: InkStroke[]) {
@@ -1558,8 +1543,8 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
               <button
                 className={`icon-btn ${panel === 'toc' ? 'on' : ''}`}
                 onClick={() => setPanel((p) => (p === 'toc' ? null : 'toc'))}
-                title="目录 (T)"
-                aria-label="目录"
+                title="书签与目录 (T)"
+                aria-label="书签与目录"
               >
                 <Icon name="toc" />
               </button>
@@ -1711,9 +1696,12 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           {panel === 'toc' && (
             <TocPanel
               toc={toc}
+              bookmarks={bookmarks}
               currentHref={loc.href}
               percent={loc.percent}
               onJump={(href) => jumpTo(href)}
+              onJumpBookmark={(cfi) => jumpTo(cfi)}
+              onDeleteBookmark={removeBookmark}
               onClose={() => setPanel(null)}
             />
           )}
@@ -1740,7 +1728,6 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
           )}
           {panel === 'notes' && (
             <NotesPanel
-              bookmarks={bookmarkItems}
               items={noteItems}
               colors={HIGHLIGHT_COLORS}
               editingId={editingNoteId}
@@ -1750,7 +1737,6 @@ export default function Reader({ meta, onBack, onMetaChange }: Props) {
               onEdit={setEditingNoteId}
               onSave={saveHighlightNote}
               onDelete={removeHighlight}
-              onDeleteBookmark={removeBookmark}
               onClose={() => {
                 setPanel(null)
                 setEditingNoteId(null)
